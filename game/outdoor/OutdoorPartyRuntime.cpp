@@ -301,6 +301,7 @@ void OutdoorPartyRuntime::syncSpellMovementStatesFromPartyBuffs()
     m_movementDriver.setLevitateActive(levitate);
     m_movementDriver.setFeatherFallActive(m_party.hasPartyBuff(PartyBuffId::FeatherFall) || levitate);
     m_movementDriver.setWaterWalkActive(m_party.hasPartyBuff(PartyBuffId::WaterWalk) || levitate);
+    m_movementDriver.setLavaWalkActive(m_party.hasPartyBuff(PartyBuffId::LavaWalk));
     m_movementDriver.setFlyingAvailable(m_party.hasPartyBuff(PartyBuffId::Fly) || m_debugFlyingOverride || m_underwater);
 }
 
