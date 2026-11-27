@@ -2,6 +2,13 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.5 — local port (2026-11-27)
+
+Target `v3.5`, `77fa3d8287a4fbfaa22649e7e4574d24f14cf647`. The `OYMINO1/v207` writer uses schema 206.
+The former `OYMINO1/v203` reads as schema 202. Inventory search is available across the rulesets, and the loot pouch
+shortcuts work outside the search field. The Windows build and independent review are pending.
+[Integration record for 3.5](research/openyamm-3.5-integration.md).
+
 ## OpenYAMM 3.4 — local port (2026-11-26)
 
 Target `v3.4`, `91540f225bc7f07dc5ba03262e53b076b1cf60d4`. Writer `OYMINO1/v203` uses schema 202.

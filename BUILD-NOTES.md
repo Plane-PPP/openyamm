@@ -1,3 +1,11 @@
+# OpenYAMM 3.5 integration — local port (2026-11-27)
+
+Integration branch `integration/minotaur-v3.5-20261127`, upstream v3.5
+`77fa3d8287a4fbfaa22649e7e4574d24f14cf647`. The next Windows workflow identifies this release and exercises both
+the 3.2 and 3.4 save fixtures. The selected update base is Windows 3.4 #55
+(`minotaur-3.4-f889707944ce-55-1`). The 3.5 Windows build and package are pending.
+[Local integration and verification](docs/research/openyamm-3.5-integration.md).
+
 # OpenYAMM 3.4 integration — local port (2026-11-26)
 
 Integration branch `integration/minotaur-v3.4-20261126`, upstream v3.4

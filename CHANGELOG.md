@@ -1,3 +1,10 @@
+# OpenYAMM 3.5 integration (2026-11-27)
+
+Integrated the official v3.5 tag with Minotaur, Medusa, custom portrait and doll imports, Roguelike, named mods, and
+Map Studio. New Minotaur saves use `OYMINO1/v207` (upstream schema 206). The 3.4 writer's `OYMINO1/v203` still reads
+as schema 202. Inventory search remains available across the rulesets, with the new loot pouch shortcuts.
+[Integration record](docs/research/openyamm-3.5-integration.md).
+
 # OpenYAMM 3.4 integration (2026-11-26)
 
 Integrated OpenYAMM v3.4 and Medusa's `evt.JoinParty` roster recruitment. The Minotaur save writer is
