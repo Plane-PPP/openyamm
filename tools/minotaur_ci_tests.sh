@@ -15,7 +15,7 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 native-ui
+            upstream34 upstream35 native-ui
             maw24)
 fi
 
@@ -77,6 +77,25 @@ for group in "${groups[@]}"; do
             run upstream-34-script-tests "$unit" --test-case='mm6 shadow guild spike pit portal stays a floor,evt.JoinParty*' || upstream34_status=$?
             run upstream-34-runtime-tests "$runtime" --source-file='*HoverReachTests.cpp,*MawMm9ShopRuntimeTests.cpp' || upstream34_status=$?
             (exit "$upstream34_status") ;;
+        upstream35)
+            # Sources with new 3.5 cases, including ODM v2, implants, MAW sync, held keys and Web of Worlds.
+            upstream35_unit_sources=(
+                "*BossDetonateTests.cpp" "*ContentManifestTests.cpp" "*EffectDefinitionLoaderTests.cpp"
+                "*EnergyShieldTests.cpp" "*EventScriptingTests.cpp" "*GameplayActorAiSystemTests.cpp"
+                "*GameplayProjectileServiceTests.cpp" "*GameplayRuleRegressionTests.cpp" "*HeldWeaponTests.cpp"
+                "*ImplantTests.cpp" "*InventoryEquipRegressionTests.cpp" "*MawChallengeModeTests.cpp"
+                "*MawCombatFormulaTests.cpp" "*MawGapTests.cpp" "*MawMonsterLevelTests.cpp"
+                "*MawPotionTests.cpp" "*MawSpellClassTests.cpp" "*MawUpstreamSyncTests.cpp"
+                "*ModelAnimationTests.cpp" "*OutdoorMapV2Tests.cpp" "*OutdoorPathfindingBuilderTests.cpp"
+                "*RulesetTests.cpp" "*SkyStateTests.cpp" "*TerrainDecorationTests.cpp"
+                "*WeatherModelTests.cpp" "*WebOfWorldsTests.cpp")
+            upstream35_runtime_sources=(
+                "*CoopNetTests.cpp" "*GameplayUiRuntimeTests.cpp" "*HeldKeyRepeatTests.cpp"
+                "*IndoorDecorationInteractionTests.cpp" "*IndoorMovingFloorRuntimeTests.cpp" "*MonsterModifierWorldTests.cpp")
+            upstream35_status=0
+            run upstream-35-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream35_unit_sources[*]}")" || upstream35_status=$?
+            run upstream-35-runtime-tests "$runtime" --source-file="$(IFS=,; echo "${upstream35_runtime_sources[*]}")" || upstream35_status=$?
+            (exit "$upstream35_status") ;;
         native-ui)
             run native-ui-tests "$runtime" --source-file='*NewGameScreenTests.cpp,*PartyCreationSheetTests.cpp,*GameplayUiRuntimeTests.cpp,*GameplaySpellServiceTests.cpp' ;;
         maw24)
