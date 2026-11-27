@@ -2237,6 +2237,20 @@ bool readValue(BinaryReader &reader, Character &value)
         setAttackSpell(legacyAttackSpellName, value.battleOrders, value.battleOrderFallback);
     }
 
+    if (read && reader.version() < SaveVersionImplantSockets)
+    {
+        // Old saves stored the skill by its former name. The new skill has no masteries.
+        auto legacy = value.skills.extract("Cybernetics");
+
+        if (!legacy.empty() && !value.skills.contains("Implants"))
+        {
+            legacy.key() = "Implants";
+            legacy.mapped().name = "Implants";
+            legacy.mapped().mastery = SkillMastery::Normal;
+            value.skills.insert(std::move(legacy));
+        }
+    }
+
     if (read && !reader.deferTalentMigrations())
     {
         migrateSoloTalents(value, reader.version());

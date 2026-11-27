@@ -1,0 +1,12 @@
+Frozen Minotaur production-format save (OYMINO1/v203, upstream schema 202).
+Source commit: 9f5a1bfb6f7208997d2015ba47ef713a24e4e4d2.
+The unmodified Linux executable was built and ran before the v3.5 merge.
+Scenario: tests/scenarios/rulesets/roguelike_run.yml at that commit, with a
+checkpoint after the first guardian's reward and the chest's sword in the loot pouch.
+Party: seed 4, Goblinwatch, four level 13 heroes, talent cards and reward 2029.
+Assets: the verified Minotaur 3.4 test asset tree. No player save was used.
+Protected command: safe-heavy-run run --label v35-freeze-v203 -- bash build/port/freeze.sh
+safe-heavy-run: 20261127T011001Z-3ba22f3090: exit=0, completed, peak=426.7 MiB; logs=/home/plane/.local/state/safe-heavy-run/runs/20261127T011001Z-3ba22f3090
+SHA256:
+37fd0d33bde109e416bda64e86e49871dca2d34d4c8fd7d2f464dd791ffaf535  openyamm
+8da927791a2f06171ce0e4a9dcbbfbb02609a66d8a2ab050f724569eaadf36cc  minotaur-3.4-v203-roguelike.oysav

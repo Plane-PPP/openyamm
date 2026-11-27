@@ -1003,9 +1003,11 @@ TEST_CASE("an outdoor spawn keeps its original and combat headings when saved, i
 {
     using namespace OpenYAMM::Game;
     GameSaveData save = minimalSave();
+    save.party.members.emplace_back().skills["Cybernetics"] = {"Cybernetics", 4, SkillMastery::Expert};
     auto &actors = save.outdoorWorld.mapActors;
     actors.resize(2);
     actors[0].spawnedAtRuntime = true;
+    actors[0].effectiveLevel = 42;
     actors[0].spawnYawRadians = 1.2345678f;
     actors[0].yawRadians = -2.2222f;
     actors[1].yawRadians = 2.75f;
@@ -1023,14 +1025,21 @@ TEST_CASE("an outdoor spawn keeps its original and combat headings when saved, i
     eraseItemImplantKills(bytes, save);
     eraseBytes(bytes, findValue(bytes, actors[0].spawnYawRadians), sizeof(float));
     eraseImplantSocketsAndLavaWalk(bytes, save);
-    const uint32_t oldVersion = 202;
-    std::memcpy(bytes.data() + 8, &oldVersion, sizeof(oldVersion));
+    // The mod writer also stores each outdoor actor's effective level. Keep its envelope when stamping schema 202.
+    constexpr uint32_t OldModVersion = 203;
+    std::memcpy(bytes.data() + 8, &OldModVersion, sizeof(OldModVersion));
     writeBytes(path, bytes);
     restored = loadGameDataFromPath(path, error);
     REQUIRE_MESSAGE(restored.has_value(), error);
     REQUIRE_EQ(restored->outdoorWorld.mapActors.size(), 2);
     CHECK(restored->outdoorWorld.mapActors[0].spawnYawRadians == actors[0].yawRadians);
+    CHECK_EQ(restored->outdoorWorld.mapActors[0].effectiveLevel, actors[0].effectiveLevel);
     CHECK(restored->outdoorWorld.mapActors[1].yawRadians == actors[1].yawRadians);
+    const CharacterSkill *pImplants = restored->party.members.front().findSkill("Implants");
+    REQUIRE(pImplants != nullptr);
+    CHECK_EQ(pImplants->level, 4u);
+    CHECK(pImplants->mastery == SkillMastery::Normal);
+    CHECK_FALSE(restored->party.members.front().skills.contains("Cybernetics"));
     std::filesystem::remove(path);
 }
 

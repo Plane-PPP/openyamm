@@ -12,6 +12,7 @@
 #include "game/ui/RunCardPresentation.h"
 #include "tests/RegressionGameData.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1058,14 +1059,14 @@ TEST_CASE("Minotaur frozen 2.4 v1 run (patch #51): talents by id survive 2.7, th
     REQUIRE(data().itemTable.get(220) != nullptr);
     CHECK(data().itemTable.get(220)->isEmptyAlchemyBottle);
 
-    // Written by this version (OYMINO1/v203, upstream 202) and read back: the same talents.
+    // Written by this version (OYMINO1/v207, upstream 206) and read back: the same talents.
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / "openyamm-roguelike-v1-roundtrip.oysav";
     REQUIRE_MESSAGE(saveGameDataToPath(path, *save, error), error);
     std::optional<GameSaveData> restored = loadGameDataFromPath(path, error);
     std::filesystem::remove(path);
     REQUIRE_MESSAGE(restored, error);
-    CHECK_EQ(restored->sourceSaveVersion, 202u);
+    CHECK_EQ(restored->sourceSaveVersion, 206u);
 
     for (size_t index = 0; index < ranks.size(); ++index)
     {
@@ -1121,12 +1122,12 @@ TEST_CASE("Minotaur frozen v202 reads as schema 201 and round trips with the new
     loot.identified = true;
     save.party.pouches[size_t(ItemPouch::Loot)].push_back(loot);
 
-    const auto path = std::filesystem::temp_directory_path() / "minotaur-v202-to-v203.oysav";
+    const auto path = std::filesystem::temp_directory_path() / "minotaur-v202-to-v207.oysav";
     REQUIRE_MESSAGE(saveGameDataToPath(path, save, error), error);
     const auto restored = loadGameDataFromPath(path, error);
     std::filesystem::remove(path);
     REQUIRE_MESSAGE(restored, error);
-    CHECK_EQ(restored->sourceSaveVersion, 202u);
+    CHECK_EQ(restored->sourceSaveVersion, 206u);
     CHECK(restored->ruleset == old->ruleset);
     CHECK(restored->namedGlobalVars == old->namedGlobalVars);
     CHECK_EQ(restored->party.gold, old->party.gold);
@@ -1138,4 +1139,41 @@ TEST_CASE("Minotaur frozen v202 reads as schema 201 and round trips with the new
         CHECK(restored->party.members[index].inventory == old->party.members[index].inventory);
     }
     CHECK(restored->party.pouches[size_t(ItemPouch::Loot)] == save.party.pouches[size_t(ItemPouch::Loot)]);
+}
+
+TEST_CASE("Minotaur frozen v203 keeps the Roguelike loot pouch and route in schema 206")
+{
+    const auto fixture = std::filesystem::path(OPENYAMM_SOURCE_DIR) / "tests/fixtures/minotaur-3.4-v203-roguelike.oysav";
+    std::string error;
+    const auto old = loadGameDataFromPath(fixture, error);
+    REQUIRE_MESSAGE(old, error);
+    CHECK_EQ(old->sourceSaveVersion, 202u);
+    CHECK_EQ(old->ruleset.id, "roguelike");
+    const auto summary = loadGameSaveSummaryFromPath(fixture, error);
+    REQUIRE_MESSAGE(summary, error);
+    CHECK_EQ(summary->mapFileName, "6d01.blv");
+    CHECK(summary->ruleset == old->ruleset);
+
+    const auto &loot = old->party.pouches[size_t(ItemPouch::Loot)];
+    REQUIRE(std::any_of(loot.begin(), loot.end(),
+        [](const InventoryItem &item) { return item.objectDescriptionId == 5; }));
+    const auto path = std::filesystem::temp_directory_path() / "minotaur-v203-to-v207.oysav";
+    REQUIRE_MESSAGE(saveGameDataToPath(path, *old, error), error);
+    const auto restored = loadGameDataFromPath(path, error);
+    std::filesystem::remove(path);
+    REQUIRE_MESSAGE(restored, error);
+    CHECK_EQ(restored->sourceSaveVersion, 206u);
+    CHECK(restored->ruleset == old->ruleset);
+    CHECK(restored->namedGlobalVars == old->namedGlobalVars);
+    CHECK_EQ(restored->party.gold, old->party.gold);
+    CHECK(restored->party.pouches == old->party.pouches);
+    REQUIRE_EQ(restored->party.members.size(), old->party.members.size());
+    for (size_t index = 0; index < old->party.members.size(); ++index)
+    {
+        const auto &before = old->party.members[index];
+        const auto &after = restored->party.members[index];
+        CHECK(after.talentRanks == before.talentRanks);
+        CHECK(after.inventory == before.inventory);
+        CHECK(after.implants == before.implants);
+    }
 }
