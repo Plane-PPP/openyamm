@@ -15,7 +15,7 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 upstream35 native-ui
+            upstream34 upstream35 upstream36 native-ui
             maw24)
 fi
 
@@ -96,6 +96,16 @@ for group in "${groups[@]}"; do
             run upstream-35-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream35_unit_sources[*]}")" || upstream35_status=$?
             run upstream-35-runtime-tests "$runtime" --source-file="$(IFS=,; echo "${upstream35_runtime_sources[*]}")" || upstream35_status=$?
             (exit "$upstream35_status") ;;
+        upstream36)
+            upstream36_unit_sources=(
+                "*IndoorDestructibleTests.cpp" "*MapEntranceTests.cpp" "*MergedBaseTablesTests.cpp"
+                "*PathMapTests.cpp" "*TechnologySkillTests.cpp" "*VoiceLineQueueTests.cpp"
+                "*WaterRenderingTests.cpp" "*WorldMissileTests.cpp")
+            run upstream-36-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream36_unit_sources[*]}")"
+            unit_result=$?
+            run upstream-36-runtime-tests "$runtime" --source-file='*MonsterLootEventRuntimeTests.cpp'
+            runtime_result=$?
+            (exit "$((unit_result != 0 ? unit_result : runtime_result))") ;;
         native-ui)
             run native-ui-tests "$runtime" --source-file='*NewGameScreenTests.cpp,*PartyCreationSheetTests.cpp,*GameplayUiRuntimeTests.cpp,*GameplaySpellServiceTests.cpp' ;;
         maw24)

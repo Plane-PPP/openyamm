@@ -170,6 +170,15 @@ class FullBaseTests(unittest.TestCase):
         self.assertEqual(manifest['changed_packs'], ['xeen.core'])
         self.assertEqual(len(manifest['reused_packs']), 7)
 
+    def test_update_from_xeen_base_adds_hesper(self):
+        worlds = (*self.worlds, 'xeen')
+        _, _, base = release(self.root, 'minotaur-3.4-base', worlds=worlds, languages=('ru', 'zh-cn'))
+        stage, content, _ = release(self.root, 'minotaur-3.6-next', worlds=(*worlds, 'hesper'),
+                                    languages=('ru', 'zh-cn'))
+        manifest = build_update(stage, content, base, 'b' * 40, self.root / 'next.zip', self.root / 'next.json')
+        self.assertEqual(manifest['changed_packs'], ['hesper.core'])
+        self.assertEqual(len(manifest['reused_packs']), 8)
+
     def test_language_is_part_of_a_pack_identity(self):
         other = copy.deepcopy(self.base['index'])
         other['packs'][-1]['language'] = 'de'
@@ -286,8 +295,8 @@ class WindowsInstallerTests(Fixture):
         self.apply(directory)
         self.assertEqual(self.current(), second['target']['version'])
 
-    def test_patch_of_a_full_base_with_mm9_adds_xeen(self):
-        # The full 2.3 base has MM9 and a language pack. The update changes the engine table and adds Xeen.
+    def test_patch_chain_of_a_full_base_adds_xeen_and_hesper(self):
+        # The full 2.3 base has MM9 and a language pack. The first update changes the engine table and adds Xeen.
         worlds, languages = ('mm6', 'mm7', 'mm8', 'mm9'), ('ru',)
         base_stage, base_content, base = release(self.root, 'minotaur-2.3-full', worlds=worlds, languages=languages)
         shutil.rmtree(self.install)
@@ -303,6 +312,16 @@ class WindowsInstallerTests(Fixture):
         self.assertEqual(self.current(), 'minotaur-3.2-patch')
         installed = read_json(self.install / 'app' / self.current() / 'index.json')
         self.assertTrue({'mm9', 'xeen'} <= {p['package'] for p in installed['packs']})
+        self.assertEqual([p['language'] for p in installed['packs'] if 'language' in p], ['ru'])
+
+        next_manifest, _, next_directory = self.update('minotaur-3.6-patch', base=manifest['target'],
+                                                        engine=b'changed', worlds=(*worlds, 'xeen', 'hesper'),
+                                                        languages=languages)
+        self.assertEqual(next_manifest['changed_packs'], ['hesper.core'])
+        self.apply(next_directory)
+        self.assertEqual(self.current(), next_manifest['target']['version'])
+        installed = read_json(self.install / 'app' / self.current() / 'index.json')
+        self.assertTrue({'mm9', 'xeen', 'hesper'} <= {p['package'] for p in installed['packs']})
         self.assertEqual([p['language'] for p in installed['packs'] if 'language' in p], ['ru'])
 
     def test_wrong_base_refused_before_switch(self):

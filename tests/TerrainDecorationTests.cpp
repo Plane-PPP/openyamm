@@ -272,7 +272,7 @@ TEST_CASE("Terrain decoration patch variation keeps a bounded budget and determi
 
 TEST_CASE("Terrain decoration authored New Sorpigal masks admit grass in every transition direction")
 {
-    const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path();
+    const std::filesystem::path root = OPENYAMM_SOURCE_DIR;
     OpenYAMM::Engine::AssetFileSystem assets;
     REQUIRE(assets.initialize(root, root / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1, "mm6"));
     OutdoorMapData map = flatMap();

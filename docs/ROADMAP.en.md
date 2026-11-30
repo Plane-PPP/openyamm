@@ -2,6 +2,13 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.6 — port (2026-11-30)
+
+Target `v3.6`, `83c23ef71fc3a8a67c1471c56f3d1d7cc2e9cf02`. The Windows patch adds Hesper over the 3.4 #55 base.
+The `OYMINO1/v207` writer still uses schema 206. The port combines the co-op quest pouch safeguards with Minotaur's
+stack operations. The New Sorpigal test uses the correct asset path.
+[Integration record for 3.6](research/openyamm-3.6-integration.md)
+
 ## OpenYAMM 3.5 — local port (2026-11-27)
 
 Target `v3.5`, `77fa3d8287a4fbfaa22649e7e4574d24f14cf647`. The `OYMINO1/v207` writer uses schema 206.

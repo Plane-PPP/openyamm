@@ -6,7 +6,7 @@ name: Minotaur Windows build
 #
 #   preflight  (Linux, ~2 min)    workflow vs packs.yml and upstream, Python tool tests, update base and version
 #   update_tests (Windows, ~3 min) the real PowerShell 5.1 installer and the tools on Windows' Python
-#   content    (Linux)            the full desktop content (MM6-MM9, languages, Medusa), verified, uploaded
+#   content    (Linux)            the full desktop content, including languages and Medusa, verified and uploaded
 #   windows    (Windows, MSYS2)   program and tests, compiled through ccache; thin stage uploaded, then the tests
 #   package    (Windows)          stage + content: update ZIP or new base, full installation, release scenarios
 #
@@ -72,8 +72,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MINOTAUR_UPSTREAM_VERSION: "3.5"
-  MINOTAUR_UPSTREAM_SHA: 77fa3d8287a4fbfaa22649e7e4574d24f14cf647
+  MINOTAUR_UPSTREAM_VERSION: "3.6"
+  MINOTAUR_UPSTREAM_SHA: 83c23ef71fc3a8a67c1471c56f3d1d7cc2e9cf02
   MINOTAUR_PACKAGE_MODE: ${{ inputs.package_mode || 'update' }}
 
 jobs:
@@ -117,7 +117,7 @@ jobs:
           REQUESTED_BASE: ${{ inputs.baseline_version }}
           PREVIOUS_BUILD_SHA: ${{ inputs.previous_build_sha }}
         run: |
-          version="minotaur-3.5-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          version="minotaur-3.6-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$MINOTAUR_PACKAGE_MODE" = full ]; then
             # A full installation starts a new base (the full desktop release): no patch to an older one.
@@ -206,6 +206,7 @@ jobs:
             /assets_dev/worlds/mm8/
             /assets_dev/worlds/mm9/
             /assets_dev/worlds/xeen/
+            /assets_dev/worlds/hesper/
             /assets_dev/languages/
             !/assets_dev/languages/templates/
 
@@ -244,7 +245,7 @@ jobs:
             -DSDL_PULSEAUDIO=OFF -DSDL_SNDIO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_WAYLAND=OFF -DSDL_X11=OFF
           cmake --build build --target openyamm_sprite_atlas_cook --parallel 4
 
-      # The whole desktop release: the worlds tools/packaging/packs.yml ships (MM6-MM9 and Xeen) and every language's packs.
+      # The whole desktop release: every world in tools/packaging/packs.yml and every language's packs.
       - name: Pack and verify the content
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -290,7 +291,7 @@ jobs:
         shell: pwsh
         run: git config --global core.autocrlf input
 
-      # The tests read the data of every shipped world (MM9's included) and the Medusa package.
+      # The tests read the data of every shipped world and the Medusa package.
       - name: Check out feature sources
         uses: actions/checkout@v7
         with:
@@ -322,6 +323,7 @@ jobs:
             /assets_dev/worlds/mm8/
             /assets_dev/worlds/mm9/
             /assets_dev/worlds/xeen/
+            /assets_dev/worlds/hesper/
             /assets_dev/languages/
             !/assets_dev/languages/templates/
 

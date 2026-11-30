@@ -1,3 +1,9 @@
+# OpenYAMM 3.6 integration (2026-11-30)
+
+Integrated the official v3.6 tag, including Hesper in the Windows desktop package and the updated co-op quest pouch.
+Minotaur retains reagent quantities, bag geometry and the `OYMINO1/v207` save writer. Fixed the New Sorpigal terrain
+test's asset path on Windows. [Integration record](docs/research/openyamm-3.6-integration.md)
+
 # OpenYAMM 3.5 integration (2026-11-27)
 
 Integrated the official v3.5 tag with Minotaur, Medusa, custom portrait and doll imports, Roguelike, named mods, and

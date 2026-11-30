@@ -1,10 +1,31 @@
-# OpenYAMM 3.5 integration — local port (2026-11-27)
+# OpenYAMM 3.6 integration (2026-11-30)
 
-Integration branch `integration/minotaur-v3.5-20261127`, upstream v3.5
-`77fa3d8287a4fbfaa22649e7e4574d24f14cf647`. The next Windows workflow identifies this release and exercises both
-the 3.2 and 3.4 save fixtures. The selected update base is Windows 3.4 #55
-(`minotaur-3.4-f889707944ce-55-1`). The 3.5 Windows build and package are pending.
-[Local integration and verification](docs/research/openyamm-3.5-integration.md).
+The 3.6 Windows workflow targets upstream `83c23ef71fc3a8a67c1471c56f3d1d7cc2e9cf02` and the confirmed installed
+3.4 #55 baseline `minotaur-3.4-f889707944ce-55-1`, source `f889707944cee688d702bac066287b6dd0339b5d`.
+The update adds Hesper and fixes the Windows New Sorpigal terrain test from run #56. The workflow records the
+exact packaged source and changed files against #55 at build time.
+[Integration details](docs/research/openyamm-3.6-integration.md)
+
+# OpenYAMM 3.5 integration and Windows test ZIP (2026-11-29)
+
+Windows run [#56](https://github.com/Plane-PPP/openyamm/actions/runs/46285383688) built source
+`7034af0d2bec227e6a6bbe9ee493c7b718f30b0e`. Its update base is Windows 3.4 #55, source
+`f889707944cee688d702bac066287b6dd0339b5d`, version `minotaur-3.4-f889707944ce-55-1`. Since #55, this build
+integrates OpenYAMM 3.5 (`77fa3d8287a4fbfaa22649e7e4574d24f14cf647`), preserves legacy Minotaur saves,
+and adds the 3.5 test group and a frozen 3.4 save fixture to the Windows checks.
+[Changes since #55](https://github.com/Plane-PPP/openyamm/compare/f889707944cee688d702bac066287b6dd0339b5d...7034af0d2bec227e6a6bbe9ee493c7b718f30b0e) ·
+[Local integration](docs/research/openyamm-3.5-integration.md)
+
+Preflight, the offline installer tests, the program and shader build, ZIP packaging and all 28 packaged-game
+scenarios passed. The run is marked `failure` because the New Sorpigal terrain mask test resolved `assets_dev`
+from a relative `__FILE__` path in the Windows build. The remaining 960 cases in that unit selection passed.
+[Windows test job](https://github.com/Plane-PPP/openyamm/actions/runs/46285383688/job/141416911994)
+
+[Test ZIP](https://github.com/Plane-PPP/openyamm/actions/runs/46285383688/artifacts/15322416909) contains 19 changed
+packs and reuses 305. Size 860,345,221 bytes, SHA-256
+`3228fb3aab472b11f10a27bbebaba5ce2659e9bcb01f084b48138c4296b5b53c`. The artifact digest and size match the
+builder's report. Range reads verified the ZIP directory, manifest, baseline and installer files. Manual Windows 11
+installation remains pending. #55 remains the confirmed Windows base.
 
 # OpenYAMM 3.4 integration — local port (2026-11-26)
 
