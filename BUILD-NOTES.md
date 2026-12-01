@@ -1,10 +1,28 @@
-# OpenYAMM 3.6 integration (2026-11-30)
+# OpenYAMM 3.6 integration and Windows test ZIP (2026-11-30)
 
-The 3.6 Windows workflow targets upstream `83c23ef71fc3a8a67c1471c56f3d1d7cc2e9cf02` and the confirmed installed
-3.4 #55 baseline `minotaur-3.4-f889707944ce-55-1`, source `f889707944cee688d702bac066287b6dd0339b5d`.
-The update adds Hesper and fixes the Windows New Sorpigal terrain test from run #56. The workflow records the
-exact packaged source and changed files against #55 at build time.
-[Integration details](docs/research/openyamm-3.6-integration.md)
+Windows run [#57](https://github.com/Plane-PPP/openyamm/actions/runs/46370215906), attempt 1, built source
+`d24d7fc60ce6988a3d624333c7547a33e13ad20d`. The update base is Windows 3.4 #55, source
+`f889707944cee688d702bac066287b6dd0339b5d`, version `minotaur-3.4-f889707944ce-55-1`. Since #55 this build
+integrates OpenYAMM 3.5 and 3.6, retains legacy Minotaur saves and adds Hesper to the desktop content and installer.
+The co-op quest pouch preserves the upstream guest safeguards and Minotaur stack operations. The New Sorpigal
+test uses the CMake source root on Windows.
+[Changes since #55](https://github.com/Plane-PPP/openyamm/compare/f889707944cee688d702bac066287b6dd0339b5d...d24d7fc60ce6988a3d624333c7547a33e13ad20d) ·
+[Integration and local preflight](https://github.com/Plane-PPP/openyamm/blob/d24d7fc60ce6988a3d624333c7547a33e13ad20d/docs/research/openyamm-3.6-integration.md)
+
+Local preflight repeated the #55 procedure, including 16 CI groups, 28 release scenarios, the 94-map Roguelike pool,
+the `OYMINO1/v207` save writer, and packaging checks. GitHub ran exactly one `workflow_dispatch` on this SHA.
+All five jobs passed, including the Windows PowerShell 5.1 installer tests, all 16 Windows groups, and 28 scenarios.
+
+[Download Windows x64 update #57](https://github.com/Plane-PPP/openyamm/actions/runs/46370215906/artifacts/15357253108)
+until 2026-12-07 08:08 UTC. The ZIP contains 98 changed packs and reuses 288. Size 3,354,098,197 bytes. SHA-256
+`5c59028ac5ca4c22e782fc357bf458a9c5d14f66e39a657506eae91fbb5bbb72`. The GitHub artifact digest and size match the
+builder's report. Range reads verified the ZIP directory, manifest, baseline and installer files.
+
+On 2026-12-01 the user installed #57 over #55 on Windows 11: old saves and the Medusa school level load. The first
+unpacking reported CRC errors in the `hesper.models.*` packs because the aria2c download had not finished (an
+`.aria2` file lay beside the ZIP); the completed download installed cleanly. #57 is the confirmed installed base
+(`packaging/minotaur/latest-baseline.json`). `minotaur-release-3.6.yml` publishes the unchanged ZIP in two parts with
+`Join-MinotaurUpdate.cmd`, and the release notes ask for the SHA-256 check before unpacking.
 
 # OpenYAMM 3.5 integration and Windows test ZIP (2026-11-29)
 
