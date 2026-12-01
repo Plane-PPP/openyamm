@@ -1159,6 +1159,7 @@ void GameDataLoader::setActiveWorldId(const std::string &worldId)
 void GameDataLoader::setActiveRuleset(const RulesetDefinition &ruleset)
 {
     m_activeRuleset = ruleset;
+    m_mapAssetLoadSharedCache.decorationRows.reset();
     m_appliedRulesetContributions.clear();
     setSkillDisplayNameOverrides(ruleset.skillNames);
     recordActiveRulesetSchema();
@@ -1180,6 +1181,7 @@ void GameDataLoader::recordActiveRulesetSchema()
 void GameDataLoader::setNamedMods(std::vector<NamedModManifest> mods)
 {
     m_namedMods = std::move(mods);
+    m_mapAssetLoadSharedCache.decorationRows.reset();
 }
 
 const RulesetDefinition &GameDataLoader::activeRuleset() const
@@ -5669,6 +5671,23 @@ bool GameDataLoader::loadSelectedMap(
     {
         return false;
     }
+
+    // Model lookup, collision and event dispatch all use the same decoration registry.
+    if (!m_mapAssetLoadSharedCache.decorationRows)
+    {
+        std::vector<std::vector<std::string>> rows;
+        std::string error;
+        if (!loadDecorationTableRows(assetFileSystem, rows, error, [&](std::vector<std::vector<std::string>> &tableRows)
+            {
+                return applyActiveRulesetTable(assetFileSystem, EngineDecorationTablePath, tableRows);
+            }))
+        {
+            std::cerr << "Failed to load the decoration table: " << error << '\n';
+            return false;
+        }
+        m_mapAssetLoadSharedCache.decorationRows = std::move(rows);
+    }
+
     // D-55: a world whose glow is content draws it with Surface materials off.
     std::vector<std::string> surfaceGlowWorlds;
     if (!m_surfaceMaterials)
@@ -5854,23 +5873,6 @@ bool GameDataLoader::loadSelectedMap(
         EventRuntimeState runtimeState = {};
         eventRuntime.initializeMapRuntimeState(mapDeltaData, runtimeState);
 
-        // Headless maps need the gameplay registry without loading sprite textures.
-        if (!m_mapAssetLoadSharedCache.decorationRows)
-        {
-            std::vector<std::vector<std::string>> rows;
-            std::string decorationError;
-            if (!loadDecorationTableRows(assetFileSystem, rows, decorationError))
-            {
-                std::cerr << "Failed to load the decoration table: " << decorationError << '\n';
-                return false;
-            }
-            // The active ruleset may patch the decoration table as any other engine table.
-            if (!applyActiveRulesetTable(assetFileSystem, engineDataTablePath("decoration_data.txt"), rows))
-            {
-                return false;
-            }
-            m_mapAssetLoadSharedCache.decorationRows = std::move(rows);
-        }
         DecorationTable decorationTable;
         if (!decorationTable.loadRows(*m_mapAssetLoadSharedCache.decorationRows))
         {

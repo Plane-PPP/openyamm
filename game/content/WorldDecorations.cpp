@@ -185,7 +185,8 @@ bool composeDecorationTableRows(
 bool loadDecorationTableRows(
     const Engine::AssetFileSystem &assetFileSystem,
     std::vector<std::vector<std::string>> &rows,
-    std::string &errorMessage)
+    std::string &errorMessage,
+    const std::function<bool(std::vector<std::vector<std::string>> &)> &editRows)
 {
     rows.clear();
     errorMessage.clear();
@@ -233,7 +234,29 @@ bool loadDecorationTableRows(
         }
     }
 
-    return composeDecorationTableRows(engineRows, worldRows ? &*worldRows : nullptr, rows, errorMessage);
+    if (!composeDecorationTableRows(engineRows, worldRows ? &*worldRows : nullptr, rows, errorMessage))
+    {
+        return false;
+    }
+    if (editRows)
+    {
+        const size_t originalRowCount = rows.size();
+        if (!editRows(rows))
+        {
+            errorMessage = "could not apply ruleset or mod edits to " + std::string(EngineDecorationTablePath);
+            return false;
+        }
+
+        // A mod's reserved numbers can fall before or after world rows and other mods' rows.
+        if (rows.size() > originalRowCount)
+        {
+            std::stable_sort(rows.begin(), rows.end(), [](const auto &left, const auto &right)
+            {
+                return decorationNumber(left).value_or(0) < decorationNumber(right).value_or(0);
+            });
+        }
+    }
+    return true;
 }
 
 bool appendWorldDecorationSpriteFrames(

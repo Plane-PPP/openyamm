@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -39,11 +40,12 @@ bool composeDecorationTableRows(
     std::vector<std::vector<std::string>> &composedRows,
     std::string &errorMessage);
 
-// The rows every decoration table is loaded from: the engine table and the active world's contribution.
+// The engine table and the active world's contribution, with the active ruleset and mod edits when supplied.
 bool loadDecorationTableRows(
     const Engine::AssetFileSystem &assetFileSystem,
     std::vector<std::vector<std::string>> &rows,
-    std::string &errorMessage);
+    std::string &errorMessage,
+    const std::function<bool(std::vector<std::vector<std::string>> &)> &editRows = {});
 
 // The active world's decoration sprites (worlds/<world>/rendering/sprite_frame_data_world_decorations.yml, for the
 // sprite ids its decoration rows name), added to a loaded sprite frame table. A world without the file adds nothing.
