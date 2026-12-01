@@ -225,6 +225,42 @@ TEST_CASE("a world without a decoration contribution sees the engine rows unchan
     std::filesystem::remove_all(temporaryRoot);
 }
 
+TEST_CASE("ruleset and named-mod edits reach the loaded decoration rows, in number order")
+{
+    const std::filesystem::path temporaryRoot = makeTemporaryRoot();
+    const std::filesystem::path assetRoot = temporaryRoot / "assets_dev";
+    writeTextFile(assetRoot / "engine/data_tables/decoration_data.txt", tableText(engineRows()));
+    writeTextFile(assetRoot / "worlds/custom/world.yml", WorldManifestWithDecorations);
+    writeTextFile(assetRoot / "worlds/custom/data_tables/decoration_data.txt",
+        tableText({{"#", "InternalName"}, decorationRow(2001, "custom_book", 24801)}));
+
+    OpenYAMM::Engine::AssetFileSystem assetFileSystem;
+    REQUIRE(assetFileSystem.initialize(temporaryRoot, assetRoot, OpenYAMM::Engine::AssetScaleTier::X1, "custom"));
+    Rows rows;
+    std::string error;
+
+    // A mod's reserved numbers fall before the world's rows: the loaded table still increases.
+    REQUIRE(OpenYAMM::Game::loadDecorationTableRows(assetFileSystem, rows, error, [](Rows &tableRows)
+    {
+        tableRows.push_back(decorationRow(1901, "mod_bowl", 23801));
+        return true;
+    }));
+    OpenYAMM::Game::DecorationTable table;
+    REQUIRE(table.loadRows(rows));
+    REQUIRE(table.findByInternalName("mod_bowl") != nullptr);
+    CHECK_EQ(table.findByInternalName("mod_bowl")->spriteId, 23801);
+    REQUIRE(table.findByInternalName("custom_book") != nullptr);
+    CHECK_EQ(rows.back()[1], "custom_book");
+
+    CHECK_FALSE(OpenYAMM::Game::loadDecorationTableRows(assetFileSystem, rows, error, [](Rows &)
+    {
+        return false;
+    }));
+    CHECK(error.find("ruleset or mod edits") != std::string::npos);
+
+    std::filesystem::remove_all(temporaryRoot);
+}
+
 TEST_CASE("map entities placing a skipped or missing decoration are reported once per id")
 {
     const OpenYAMM::Game::WorldDecorationRows contribution =
