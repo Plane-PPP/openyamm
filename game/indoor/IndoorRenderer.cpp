@@ -71,6 +71,27 @@ namespace
 constexpr float CoveredWeatherAudibility = 0.3f;
 constexpr float IndoorCameraVerticalFovDegrees = 60.0f;
 
+constexpr uint64_t IndoorLightmapSamplerFlags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+
+bool uploadIndoorLightmapPages(
+    const std::vector<IndoorBakedLightingPage> &pages, std::vector<bgfx::TextureHandle> &handles)
+{
+    handles.reserve(pages.size());
+    for (const IndoorBakedLightingPage &page : pages)
+    {
+        const std::vector<uint32_t> pixels = page.decodePixels();
+        const bgfx::TextureHandle handle = createBgraTexture2D(uint16_t(page.width), uint16_t(page.height),
+            reinterpret_cast<const uint8_t *>(pixels.data()), uint32_t(pixels.size() * sizeof(uint32_t)),
+            TextureFilterProfile::Lightmap, IndoorLightmapSamplerFlags);
+        if (!bgfx::isValid(handle))
+        {
+            return false;
+        }
+        handles.push_back(handle);
+    }
+    return true;
+}
+
 // u_indoorBakedDaylight[3] (fs_indoor_textured_lit.sc): the ambient level, the ambient's and the sun's scales; [0].w
 // is set per draw (1 when the page has a daylight page).
 std::array<float, 12> packIndoorBakedDaylight(const IndoorBakedDaylightScale &scale)
@@ -3066,23 +3087,9 @@ bool IndoorRenderer::initialize(
         m_lightmapSamplerHandle = bgfx::createUniform("s_texLightmap", bgfx::UniformType::Sampler);
         m_daylightmapSamplerHandle = bgfx::createUniform("s_texDaylightmap", bgfx::UniformType::Sampler);
         m_indoorBakedDaylightUniformHandle = bgfx::createUniform("u_indoorBakedDaylight", bgfx::UniformType::Vec4, 3);
-        bool pagesCreated = true;
-        const auto createPages = [this, &pagesCreated](const std::vector<IndoorBakedLightingPage> &pages,
-            std::vector<bgfx::TextureHandle> &handles)
-        {
-            for (const IndoorBakedLightingPage &page : pages)
-            {
-                const std::vector<uint32_t> pixels = page.decodePixels();
-                const bgfx::TextureHandle handle = createBgraTexture2D(uint16_t(page.width), uint16_t(page.height),
-                    reinterpret_cast<const uint8_t *>(pixels.data()), uint32_t(pixels.size() * sizeof(uint32_t)),
-                    TextureFilterProfile::Lightmap, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-                pagesCreated = pagesCreated && bgfx::isValid(handle);
-                handles.push_back(handle);
-            }
-        };
-        createPages(indoorMapData.bakedLighting->pages, m_lightmapTextureHandles);
-        createPages(indoorMapData.bakedLighting->daylightPages, m_daylightmapTextureHandles);
-        if (!pagesCreated || !bgfx::isValid(m_indoorBakedProgramHandle)
+        if (!uploadIndoorLightmapPages(indoorMapData.bakedLighting->pages, m_lightmapTextureHandles)
+            || !uploadIndoorLightmapPages(indoorMapData.bakedLighting->daylightPages, m_daylightmapTextureHandles)
+            || !bgfx::isValid(m_indoorBakedProgramHandle)
             || (surfaceMaterials && !bgfx::isValid(m_indoorBakedMaterialProgramHandle))
             || !bgfx::isValid(m_lightmapSamplerHandle) || !bgfx::isValid(m_daylightmapSamplerHandle)
             || !bgfx::isValid(m_indoorBakedDaylightUniformHandle))
@@ -11436,14 +11443,14 @@ bool IndoorRenderer::submitTexturedFaces(const TexturedDrawGroup &group, const I
     {
         bgfx::setVertexBuffer(1, group.lightmapUvBufferHandle, 0, group.vertexCount);
         bindTexture(1, m_lightmapSamplerHandle, m_lightmapTextureHandles[size_t(lightmapPage)],
-            TextureFilterProfile::Lightmap, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+            TextureFilterProfile::Lightmap, IndoorLightmapSamplerFlags);
         // The page's daylight share (a version 2 bake); without one the shader skips it (u_indoorBakedDaylight[0].w
         // 0) and the sampler takes the page itself, so no stage is left unbound.
         const bool daylightPage = size_t(lightmapPage) < m_daylightmapTextureHandles.size();
         bindTexture(2, m_daylightmapSamplerHandle,
             daylightPage ? m_daylightmapTextureHandles[size_t(lightmapPage)]
                          : m_lightmapTextureHandles[size_t(lightmapPage)],
-            TextureFilterProfile::Lightmap, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+            TextureFilterProfile::Lightmap, IndoorLightmapSamplerFlags);
         std::array<float, 12> bakedDaylight = m_frameBakedDaylight;
         bakedDaylight[3] = daylightPage ? 1.0f : 0.0f;
         bgfx::setUniform(m_indoorBakedDaylightUniformHandle, bakedDaylight.data(), 3);

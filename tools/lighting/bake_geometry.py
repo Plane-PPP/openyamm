@@ -1,5 +1,6 @@
 """Geometry and encoding helpers shared by the offline lighting producers (outdoor bake_outdoor.py, indoor
 bake_indoor.py) and their regression tests."""
+from collections import defaultdict
 import math
 
 
@@ -292,3 +293,129 @@ def group_coplanar_faces(faces, normal_tolerance=1e-3, distance_tolerance=1.0, w
     for index in range(len(faces)):
         groups.setdefault(find(index), []).append(index)
     return sorted(groups.values(), key=lambda group: group[0])
+
+
+def _projected_triangles_overlap(a, b):
+    """Strict interior overlap in 2D (the triangles may share an edge or vertex)."""
+    for triangle in (a, b):
+        for p, q in zip(triangle, triangle[1:] + triangle[:1]):
+            u, v = p[1] - q[1], q[0] - p[0]
+            aa = [u * x + v * y for x, y in a]
+            bb = [u * x + v * y for x, y in b]
+            if max(aa) <= min(bb) or max(bb) <= min(aa):
+                return False
+    return True
+
+
+def indoor_chart_groups(receivers, indices, spacing, can_project):
+    """Keep the stock coplanar groups, optionally joining whole static triangle groups."""
+    coplanar = [[indices[i] for i in group]
+                for group in group_coplanar_faces([(receivers[i]['points'], receivers[i]['normal'])
+                                                   for i in indices])]
+    triangles = []
+    for group in coplanar:
+        if can_project and all(len(receivers[i]['points']) == 3 and can_project(receivers[i]['face'])
+                               for i in group):
+            triangles.append(group)
+        else:
+            yield group, None
+    yield from continuous_triangle_charts(receivers, triangles, spacing)
+
+
+def continuous_triangle_charts(receivers, groups, spacing):
+    """Grow non-overlapping projected charts by joining whole coplanar groups."""
+    edge_owners = defaultdict(list)
+    for index, group in enumerate(groups):
+        for face in group:
+            points = receivers[face]['points']
+            for a, b in zip(points, points[1:] + points[:1]):
+                edge_owners[tuple(sorted((a, b)))].append(index)
+    adjacent = defaultdict(list)
+    for pair in edge_owners.values():
+        if len(pair) == 2 and pair[0] != pair[1]:
+            a, b = pair
+            adjacent[a].append(b)
+            adjacent[b].append(a)
+
+    uncharted = set(range(len(groups)))
+    limit = 48 * spacing
+    cell_size = spacing * 4
+    cos_limit = math.cos(math.radians(25))
+    for seed, group in enumerate(groups):
+        if seed not in uncharted:
+            continue
+        normal = receivers[group[0]]['normal']
+        drop = max(range(3), key=lambda i: abs(normal[i]))
+        u, v = (i for i in range(3) if i != drop)
+        axes = (tuple(float(i == u) for i in range(3)), tuple(float(i == v) for i in range(3)))
+        origin = receivers[group[0]]['points'][0]
+        members = []
+        bounds = None
+        pending = [seed]
+        visited = {seed}
+        footprints = defaultdict(list)
+        for index in pending:
+            faces = [receivers[face] for face in groups[index]]
+            points = [point for face in faces for point in face['points']]
+            lo_u, lo_v = min(p[u] for p in points), min(p[v] for p in points)
+            hi_u, hi_v = max(p[u] for p in points), max(p[v] for p in points)
+            joined = (lo_u, lo_v, hi_u, hi_v) if bounds is None else (
+                min(bounds[0], lo_u), min(bounds[1], lo_v), max(bounds[2], hi_u), max(bounds[3], hi_v))
+            if max(joined[2] - joined[0], joined[3] - joined[1]) > limit:
+                if index == seed:
+                    uncharted.remove(seed)
+                    members.extend(group)
+                    break
+                continue
+            if index != seed and (
+                    any(sum(a * b for a, b in zip(normal, face['normal'])) < cos_limit
+                        or abs(face['normal'][drop]) < .55
+                        or normal[drop] * face['normal'][drop] <= 0 for face in faces)
+                    or any(abs(sum((p[k] - origin[k]) * normal[k] for k in range(3))) > spacing / 2
+                           for p in points)):
+                continue
+            projected = []
+            for face in faces:
+                triangle = [(p[u], p[v]) for p in face['points']]
+                xs, ys = zip(*triangle)
+                cells = [(x, y) for y in range(math.floor(min(ys) / cell_size), math.ceil(max(ys) / cell_size))
+                         for x in range(math.floor(min(xs) / cell_size), math.ceil(max(xs) / cell_size))]
+                overlaps = {other for cell in cells for other in footprints[cell]}
+                if any(_projected_triangles_overlap(triangle, other) for other in overlaps):
+                    break
+                projected.append((tuple(triangle), cells))
+            if len(projected) != len(faces):
+                continue
+            for triangle, cells in projected:
+                for cell in cells:
+                    footprints[cell].append(triangle)
+            bounds = joined
+            uncharted.remove(index)
+            members.extend(groups[index])
+            for other in adjacent[index]:
+                if other in uncharted and other not in visited:
+                    visited.add(other)
+                    pending.append(other)
+        yield sorted(members), axes if len(members) > len(group) else None
+
+
+def dilation_sources(coverage, ids, radius):
+    """Find the nearest covered texel of the same chart, within the padded margin."""
+    import numpy as np
+
+    height, width = ids.shape
+    indices = np.arange(height * width, dtype=np.int32).reshape(height, width)
+    sources = indices.copy()
+    covered = coverage > 0
+    filled = covered.copy()
+    offsets = ((dx, dy) for dy in range(-radius, radius + 1) for dx in range(-radius, radius + 1)
+               if 0 < dx * dx + dy * dy <= radius * radius)
+    for dx, dy in sorted(offsets, key=lambda offset: offset[0] ** 2 + offset[1] ** 2):
+        ys = slice(max(0, dy), height + min(0, dy))
+        yd = slice(max(0, -dy), height + min(0, -dy))
+        xs = slice(max(0, dx), width + min(0, dx))
+        xd = slice(max(0, -dx), width + min(0, -dx))
+        use = (ids[ys, xs] == ids[yd, xd]) & (ids[yd, xd] >= 0) & covered[ys, xs] & ~filled[yd, xd]
+        sources[yd, xd][use] = indices[ys, xs][use]
+        filled[yd, xd][use] = True
+    return sources

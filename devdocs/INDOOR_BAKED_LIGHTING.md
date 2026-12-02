@@ -62,6 +62,13 @@ Profile keys (JSON in `tools/lighting/baked_indoors/profiles/`, defaults in brac
 `ambient_colour` ([1, 1, 1]), `shadowless_faces` (none), `rendered_limit` (none); read by
 `dungeon/lighting.py`: `dirlights` (false), `texture_lights` (one per brush).
 
+**Continuous triangle charts (`continuous_charts`, false by default).** The baker first builds the usual
+coplanar charts. Adjacent charts made entirely of static opaque triangles can join into one projected chart,
+including slightly uneven walls and floors. Growth checks orientation, depth, extent and UV overlap while
+preserving each original chart. Cycles samples the original triangles. The baker fills up to `padding` texels from
+the closest covered texel in the same chart, for RGBM. RGBM and daylight use the same
+lightmap filtering setting in the game.
+
 **Shadowless faces (`shadowless_faces`, 2026-10-31).** BLV face indices whose bake material is transparent to shadow
 rays: they are lit, bounce light and receive their own lightmap, but cast no shadow. MM9's world models (its
 DestructableBrush pillars) cast none in its lightmaps, and a face a script can hide (`evt.SetFacetBit`) would otherwise

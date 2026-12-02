@@ -1,7 +1,8 @@
 import unittest
 
-from bake_geometry import (face_basis, group_coplanar_faces, newell_normal, pack_lightmap_charts,
-                           plane_chart_basis, rle_bgra, terrain_triangles_on_floors)
+from bake_geometry import (continuous_triangle_charts, dilation_sources, face_basis, group_coplanar_faces,
+                           indoor_chart_groups, newell_normal, pack_lightmap_charts, plane_chart_basis, rle_bgra,
+                           terrain_triangles_on_floors)
 
 
 class FaceBasisTests(unittest.TestCase):
@@ -94,6 +95,48 @@ class IndoorChartTests(unittest.TestCase):
         self.assertEqual(first, [(60, 12)])
         self.assertGreater(best[0][1], first[0][1])
         self.assertTrue(all(page == 0 and y == 1 for page, _, y, _, _ in placements))
+
+
+class ContinuousIndoorChartTests(unittest.TestCase):
+    def test_shallow_slope_and_its_flat_neighbour_share_a_projection(self):
+        faces = [
+            {'points': [(0, 0, 0), (20, 0, 0), (0, 20, 0)], 'normal': (0, 0, 1)},
+            {'points': [(20, 0, 0), (20, 20, 2), (0, 20, 0)], 'normal': (-.099, -.099, .990)},
+        ]
+        self.assertEqual(list(continuous_triangle_charts(faces, [[0], [1]], 8)),
+                         [([0, 1], ((1, 0, 0), (0, 1, 0)))])
+
+    def test_overlapping_or_perpendicular_neighbours_have_separate_projections(self):
+        first = {'points': [(0, 0, 0), (20, 0, 0), (0, 20, 0)], 'normal': (0, 0, 1)}
+        for other in (
+            {'points': [(0, 0, 0), (20, 0, 0), (4, 8, 1)], 'normal': (0, -.124, .992)},
+            {'points': [(20, 0, 0), (0, 0, 0), (0, 0, 20)], 'normal': (0, 1, 0)},
+        ):
+            with self.subTest(other=other):
+                self.assertEqual(list(continuous_triangle_charts([first, other], [[0], [1]], 8)),
+                                 [([0], None), ([1], None)])
+
+    def test_coplanar_polygon_and_triangle_remain_one_chart(self):
+        faces = [
+            {'points': [(0, 0, 0), (20, 0, 0), (20, 20, 0), (0, 20, 0)], 'normal': (0, 0, 1), 'face': {}},
+            {'points': [(20, 0, 0), (40, 0, 0), (20, 20, 0)], 'normal': (0, 0, 1), 'face': {}},
+        ]
+        for can_project in (None, lambda face: True):
+            self.assertEqual(list(indoor_chart_groups(faces, [0, 1], 8, can_project)), [([0, 1], None)])
+
+    def test_coplanar_group_is_kept_even_beyond_the_growth_limit(self):
+        faces = [
+            {'points': [(0, 0, 0), (80, 0, 0), (0, 80, 0)], 'normal': (0, 0, 1)},
+            {'points': [(80, 0, 0), (80, 80, 0), (0, 80, 0)], 'normal': (0, 0, 1)},
+        ]
+        self.assertEqual(list(continuous_triangle_charts(faces, [[0, 1]], 1)), [([0, 1], None)])
+
+    def test_dilation_uses_nearest_original_texel_and_respects_chart_ids(self):
+        import numpy as np
+
+        ids = np.array([[0, 0, 0, 0, 0, 1, 1]], dtype=np.int32)
+        coverage = np.array([[0, 1, 0, 0, 0, 0, 1]], dtype=np.float32)
+        self.assertEqual(dilation_sources(coverage, ids, 2).tolist(), [[1, 1, 1, 1, 4, 6, 6]])
 
 
 class TerrainOnFloorTests(unittest.TestCase):

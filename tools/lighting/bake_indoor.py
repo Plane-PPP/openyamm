@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
@@ -34,8 +35,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bake_geometry import (fnv, group_coplanar_faces, newell_normal, pack_lightmap_charts, plane_chart_basis,  # noqa
-                           rgbm, rle_bgra)
+from bake_geometry import (dilation_sources, fnv, indoor_chart_groups,  # noqa: E402
+                           newell_normal, pack_lightmap_charts, plane_chart_basis, rgbm, rle_bgra)
 from bake_assets import bake_texture_paths, dependency_name, liquid_face_colours  # noqa: E402
 
 MAGIC = b'OYILIT1\0'
@@ -58,7 +59,7 @@ def load_profile(path, samples):
     defaults = {'units_per_texel': 16, 'page_size': 2048, 'padding': 2, 'samples': 128, 'bounces': 3,
                 'light_size': 24, 'direct_scale': 1.0, 'bounce_scale': 1.0, 'ambient_scale': 0.5, 'blur_radius': 2,
                 'emitters': [], 'sky_scale': 1.0, 'outward_distance': 4096, 'glass': [], 'max_lighting': 4.0,
-                'ambient_colour': [1.0, 1.0, 1.0], 'shadowless_faces': []}
+                'ambient_colour': [1.0, 1.0, 1.0], 'shadowless_faces': [], 'continuous_charts': False}
     profile = dict(defaults, **profile)
     profile.setdefault('sky_bounce_scale', profile['bounce_scale'])
     for emitter in profile['emitters']:
@@ -76,7 +77,7 @@ def load_profile(path, samples):
         raise ValueError('page_size must be a power of two between 64 and 4096')
     if not 0 < profile['max_lighting'] <= 4:
         raise ValueError('max_lighting must be within (0, 4]: the file stores RGBM up to 4')
-    if profile['samples'] < 1 or profile['units_per_texel'] <= 0:
+    if profile['samples'] < 1 or not math.isfinite(profile['units_per_texel']) or profile['units_per_texel'] <= 0:
         raise ValueError('Samples and texel spacing must be positive')
     limit = profile.get('rendered_limit')
     if limit is not None and not (0 < limit.get('mean', 255) <= 255 and 0 <= limit.get('clip', 100) <= 100
@@ -210,19 +211,22 @@ def build_charts(scene, profile, emitters):
             n = tuple(-v for v in n)
             points.reverse()
         receivers.append({'face': face, 'points': points, 'normal': n, 'emitter': emitters.get(face['index'])})
+    upt = profile['units_per_texel']
+    continuous = profile['continuous_charts']
     groups = []
+    def can_project(face):
+        return not (face['mover'] or face.get('liquid', False) or face['texture'].lower() in LIQUID_ALBEDO)
+
     # Emitter faces and translucent faces chart apart from the rest (their light is set per chart in compose).
     for emitting, translucent in ((False, False), (True, False), (False, True), (True, True)):
         subset = [i for i, r in enumerate(receivers) if (r['emitter'] is not None) == emitting
                   and ('translucency' in r['face']) == translucent]
-        groups += [[subset[i] for i in group]
-                   for group in group_coplanar_faces([(receivers[i]['points'], receivers[i]['normal'])
-                                                      for i in subset])]
-    upt = profile['units_per_texel']
+        project = can_project if continuous and not (emitting or translucent) else None
+        groups.extend(indoor_chart_groups(receivers, subset, upt, project))
     charts = []
-    for group in groups:
+    for group, axes in groups:
         members = [receivers[i] for i in group]
-        axis_u, axis_v = plane_chart_basis(members[0]['normal'])
+        axis_u, axis_v = axes or plane_chart_basis(members[0]['normal'])
         coords = [(sum(p[k] * axis_u[k] for k in range(3)), sum(p[k] * axis_v[k] for k in range(3)))
                   for member in members for p in member['points']]
         lo = np.min(coords, axis=0)
@@ -234,7 +238,7 @@ def build_charts(scene, profile, emitters):
             sectors[member['face']['sector']] = sectors.get(member['face']['sector'], 0) + 1
         charts.append({'members': members, 'axis_u': axis_u, 'axis_v': axis_v, 'lo': lo, 'span': span,
                        'size': size, 'sector': max(sectors, key=sectors.get), 'emitter': members[0]['emitter'],
-                       'translucent': 'translucency' in members[0]['face']})
+                       'translucent': 'translucency' in members[0]['face'], 'projected': axes is not None})
     placements, dimensions = pack_lightmap_charts([c['size'] for c in charts], profile['page_size'],
                                                   profile['padding'], first_fit=True)
     for chart, (page, x, y, w, h) in zip(charts, placements):
@@ -380,8 +384,6 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
     blender_scene.cycles.diffuse_bounces = profile['bounces']
     blender_scene.cycles.glossy_bounces = 0
     blender_scene.cycles.transmission_bounces = 0
-    blender_scene.render.threads_mode = 'FIXED'
-    blender_scene.render.threads = 16
     blender_scene.world.use_nodes = True
     blender_scene.world.node_tree.nodes['Background'].inputs[1].default_value = 0
 
@@ -414,7 +416,9 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
                 # colour scatters alpha of the light (alpha = opacity x the texture's mean alpha) and the rest passes
                 # straight through, so a pane between two rooms lets light (and shadow rays) through. The diffuse
                 # bake divides by the diffuse weight, so the pane's own lightmap is the light arriving at it.
-                alpha = min(max(translucency['opacity'] * texture_alpha(texture_paths[texture.lower()]), 0.0), 1.0)
+                texture_path = texture_paths.get(texture.lower())
+                texture_opacity = texture_alpha(texture_path) if texture_path is not None else 1.0
+                alpha = min(max(translucency['opacity'] * texture_opacity, 0.0), 1.0)
                 bsdf.inputs['Base Color'].default_value = tuple(
                     a * t for a, t in zip(albedo, translucency['tint'])) + (1,)
                 nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -450,10 +454,11 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
     light_objects = [light_material(light, profile, scene['light_scale']) for light in lights]
     # Every visible face casts and bounces: receivers in the pose they are baked in (a baked mover in its stored pose),
     # the other doors in their load pose.
+    charted = {member['face']['index'] for chart in charts for member in chart['members']}
     casters = [(f['points'], material(f['texture'], translucency=f.get('translucency'),
                                       no_shadow=f['index'] in shadowless), None)
                for f in scene['faces']
-               if f['visible'] and not f['attributes'] & INDOOR_SKY and not is_receiver(f)]
+               if f['visible'] and not f['attributes'] & INDOOR_SKY and f['index'] not in charted]
     if casters:
         make_mesh('movers', casters, materials)
 
@@ -485,24 +490,28 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
         obj.select_set(True)
         bpy.context.view_layer.objects.active = obj
         bake = blender_scene.render.bake
-        bake.use_pass_color = False
-        bake.margin = profile['padding']
+        bake.margin = 0 if profile['continuous_charts'] else profile['padding']
         bake.margin_type = 'EXTEND'
+
+        def bake_pixels(kind):
+            target.pixels.foreach_set(np.zeros(width * height * 4, dtype=np.float32))
+            bpy.ops.object.bake(type=kind)
+            pixels = np.empty(width * height * 4, dtype=np.float32)
+            target.pixels.foreach_get(pixels)
+            return pixels.reshape(height, width, 4)
+
+        bake.use_pass_color = False
         for term in TERMS + (SKY_TERMS if emissive else []):
             # The lamps' passes, then the emitters' (sky light): each with the other's sources off.
             sky = term in SKY_TERMS
-            for obj in light_objects:
-                obj.hide_render = sky
+            for lamp in light_objects:
+                lamp.hide_render = sky
             for bsdf, strength in emissive:
                 bsdf.inputs['Emission Strength'].default_value = strength if sky else 0
             bake.use_pass_direct = term in ('direct', 'sky_direct')
             bake.use_pass_indirect = term in ('indirect', 'sky_indirect')
-            target.pixels.foreach_set(np.zeros(width * height * 4, dtype=np.float32))
             start = time.monotonic()
-            bpy.ops.object.bake(type='DIFFUSE')
-            pixels = np.empty(width * height * 4, dtype=np.float32)
-            target.pixels.foreach_get(pixels)
-            pixels = pixels.reshape(height, width, 4)
+            pixels = bake_pixels('DIFFUSE')
             np.save(out / f'page_{page}_{term}.npy', pixels)
             passes[(page, term)] = pixels
             print('BAKED', page, term, f'{width}x{height}', round(time.monotonic() - start, 1), 's',
@@ -558,7 +567,7 @@ def exposure_scale(raws, colours, masks, caps, weights, profile):
 
 
 def compose(scene, charts, dimensions, profile, passes, colour_of):
-    """Final lighting pages, the per-sector actor ambient (renderer lighting units) and the rendered statistics.
+    """RGBM pages, per-sector actor ambient and rendered statistics.
     colour_of(texture) is the texture's mean sRGB colour."""
     ids = chart_ids(charts, dimensions, profile['padding'])
     pages = []
@@ -618,6 +627,9 @@ def compose(scene, charts, dimensions, profile, passes, colour_of):
         # (and a `rendered_limit` ceiling lower on bright textures).
         lighting = np.minimum(scale * raw, caps[page])
         lighting[ids[page] < 0] = 0
+        if profile['continuous_charts']:
+            sources = dilation_sources(coverage, ids[page], profile['padding'])
+            lighting = lighting.reshape(-1, 3)[sources]
         # Translucent glass at least as bright as the profile's `glass` level for its texture (MM9's preprocessor
         # lights a translucent surface from both sides, unshadowed; the bake gives a pane only its front's light).
         for index, chart in enumerate(charts):
@@ -675,8 +687,10 @@ def write_lighting(path, scene, charts, dimensions, pages, sector_ambient, deps,
         encoded = name.encode()
         dependency_records += struct.pack('<IQ', len(encoded), digest) + encoded
     payloads = [rle_bgra(rgbm(page)) for page in pages]
+    if len(payloads) >= NO_PAGE:
+        raise ValueError('Indoor bake has too many physical pages')
     page_offset = HEADER
-    face_offset = page_offset + 16 * len(pages)
+    face_offset = page_offset + 16 * len(payloads)
     sector_offset = face_offset + len(face_records)
     dependency_offset = sector_offset + len(sector_records)
     pixel_offset = dependency_offset + len(dependency_records)
@@ -686,7 +700,7 @@ def write_lighting(path, scene, charts, dimensions, pages, sector_ambient, deps,
         page_records += struct.pack('<4I', width, height, cursor, len(payload))
         cursor += len(payload)
     header = MAGIC + struct.pack('<IIQ10I', VERSION, HEADER, geometry_hash, scene['face_count'],
-                                 scene['sector_count'], len(pages), len(deps), page_offset, face_offset,
+                                 scene['sector_count'], len(payloads), len(deps), page_offset, face_offset,
                                  sector_offset, dependency_offset, pixel_offset, cursor)
     assert len(header) == HEADER
     data = header + page_records + face_records + sector_records + dependency_records + b''.join(payloads)
@@ -720,10 +734,14 @@ def main():
                         help='JSON list of bake-only lights ({position, radius, color, alpha}, native units; '
                              'with direction and fov (full cone, degrees): a spot)')
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
+    if args.recompose and args.layout_only:
+        parser.error('--recompose requires rendered passes')
     assets = args.assets.resolve()
     extra_sources = [path.resolve() for path in args.sources]
     profile = load_profile(args.profile, args.samples)
-    if args.units_per_texel:
+    if args.units_per_texel is not None:
+        if not math.isfinite(args.units_per_texel) or args.units_per_texel <= 0:
+            parser.error('--units-per-texel must be positive and finite')
         profile['units_per_texel'] = args.units_per_texel
     if args.layout_only:
         profile['layout_only'] = True
@@ -739,6 +757,7 @@ def main():
                                '--headless-export-indoor-bake-scene', profile['map'], str(scene_path)], cwd=ROOT,
                               stdout=subprocess.DEVNULL)
     scene = json.loads(scene_path.read_text())
+    output = out / Path(scene['geometry_path']).with_suffix('.lighting').name
     if scene['map'].lower() != profile['map'].lower():
         raise ValueError('The exported scene is of another map')
     deps = {}
@@ -769,32 +788,50 @@ def main():
     for light in extra_lights:
         if light['radius'] <= 0 or len(light['position']) != 3 or len(light['color']) != 3:
             raise ValueError('Invalid extra light: ' + json.dumps(light))
+    receipt = out / 'chart_trace.json'
+    if not args.recompose:
+        receipt.unlink(missing_ok=True)
     recipe = {'profile': profile, 'extra_lights': extra_lights, 'backend': bpy.app.version_string,
               'producer_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'geometry_helper_sha256': hashlib.sha256(
                   Path(__file__).with_name('bake_geometry.py').read_bytes()).hexdigest()}
-    (out / recipe_name.name).write_text(json.dumps(recipe, sort_keys=True, indent=2) + '\n')
-    deps[str(recipe_name)] = fnv((out / recipe_name.name).read_bytes())
-
+    # Every drawn face's texture (its mean colour is what light bounces off).
+    texture_paths, _ = bake_texture_paths(assets, scene['world'], extra_sources)
+    liquid_colours, liquids_path = liquid_face_colours(assets, scene['world'])
+    LIQUID_ALBEDO.update(liquid_colours)
     emitters = classify_emitters(scene, profile)
     charts, dimensions = build_charts(scene, profile, emitters)
     print('EMITTERS', len(emitters), 'faces;', 'extra lights', len(extra_lights), flush=True)
     texels = sum(w * h for w, h in dimensions)
     print('CHARTS', len(charts), 'pages', dimensions, 'texels', texels, flush=True)
     start = time.monotonic()
-    # Every drawn face's texture (its mean colour is what light bounces off).
-    texture_paths, _ = bake_texture_paths(assets, scene['world'], extra_sources)
-    # A liquid without a picture bounces its liquids.yml colour.
-    liquid_colours, liquids_path = liquid_face_colours(assets, scene['world'])
     for texture in sorted({f['texture'].lower() for f in scene['faces']
                            if f['visible'] and not f['attributes'] & INDOOR_SKY}):
+        if texture in liquid_colours:
+            if profile['continuous_charts'] or texture not in texture_paths:
+                dependency(liquids_path[texture])
         if texture not in texture_paths and texture in liquid_colours:
-            LIQUID_ALBEDO[texture] = liquid_colours[texture]
-            dependency(liquids_path[texture])
             continue
         if texture not in texture_paths:
             raise ValueError('Missing authoritative bake material: ' + texture)
         dependency(texture_paths[texture])
+    # Saved passes with chart processing must match all tracing inputs.
+    traced = profile['continuous_charts'] or receipt.exists()
+    if traced:
+        compose_keys = {'direct_scale', 'bounce_scale', 'ambient_scale', 'ambient_colour',
+                        'blur_radius', 'sky_scale', 'sky_bounce_scale', 'max_lighting', 'rendered_limit'}
+        trace = {'profile': {key: value for key, value in profile.items() if key not in compose_keys},
+                 'scene': hashlib.sha256(scene_path.read_bytes()).hexdigest(),
+                 'inputs': deps, 'extra_lights': extra_lights,
+                 'backend': bpy.app.version_string, 'producer': recipe['producer_sha256'],
+                 'geometry_helper': recipe['geometry_helper_sha256']}
+        signature = hashlib.sha256(json.dumps(trace, sort_keys=True).encode()).hexdigest()
+        if args.recompose and (not receipt.exists() or json.loads(receipt.read_text())['sha256'] != signature):
+            raise ValueError('Trace inputs changed; bake again without --recompose')
+    (out / recipe_name.name).write_text(json.dumps(recipe, sort_keys=True, indent=2) + '\n')
+    deps[str(recipe_name)] = fnv((out / recipe_name.name).read_bytes())
+    bpy.context.scene.render.threads_mode = 'FIXED'
+    bpy.context.scene.render.threads = int(os.environ.get('SAFE_HEAVY_JOBS', '4'))
     if args.layout_only:
         # Flat mid grey on every chart (its padding too): the transfer replaces it with MM9's own lightmap texels and
         # scales what remains to the MM9 light around it; the transfer also recomputes the actor ambient.
@@ -816,6 +853,8 @@ def main():
         else:
             passes = bake_passes(scene, charts, dimensions, profile, texture_paths, out,
                                  scene['lights'] + extra_lights, emitters)
+            if traced:
+                receipt.write_text(json.dumps({'sha256': signature}) + '\n')
         bake_seconds = time.monotonic() - start
         display = {}
 
@@ -828,7 +867,6 @@ def main():
             return display[texture]
 
         pages, sector_ambient, rendered = compose(scene, charts, dimensions, profile, passes, colour_of)
-    output = out / Path(scene['geometry_path']).with_suffix('.lighting').name
     compressed = write_lighting(output, scene, charts, dimensions, pages, sector_ambient, deps, geometry_hash)
     report = {'profile': profile, 'blender': bpy.app.version_string, 'charts': len(charts),
               'faces_lightmapped': sum(len(c['members']) for c in charts), 'face_count': scene['face_count'],
@@ -837,7 +875,8 @@ def main():
               'translucent_faces': sum(1 for f in scene['faces'] if 'translucency' in f),
               'lights': len(scene['lights']), 'extra_lights': len(extra_lights), 'pages': dimensions, 'texels': texels,
               'compressed_bytes': compressed, 'output_bytes': output.stat().st_size,
-              'bake_seconds': round(bake_seconds, 1), 'recomposed': args.recompose,
+              'bake_seconds': round(bake_seconds, 1),
+              'recomposed': args.recompose,
               'rendered': rendered,
               'sector_ambient': sector_ambient, 'dependencies': deps,
               'output_sha256': hashlib.sha256(output.read_bytes()).hexdigest()}
