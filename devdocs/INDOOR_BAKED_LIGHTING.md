@@ -66,8 +66,8 @@ Profile keys (JSON in `tools/lighting/baked_indoors/profiles/`, defaults in brac
 coplanar charts. Adjacent charts made entirely of static opaque triangles can join into one projected chart,
 including slightly uneven walls and floors. Growth checks orientation, depth, extent and UV overlap while
 preserving each original chart. Cycles samples the original triangles. The baker fills up to `padding` texels from
-the closest covered texel in the same chart, for RGBM. RGBM and daylight use the same
-lightmap filtering setting in the game.
+the closest covered texel in the same chart, using that texel for both RGBM and direction. Direction, RGBM and
+daylight use the same lightmap filtering setting and one mip level in the game.
 
 **Shadowless faces (`shadowless_faces`, 2026-10-31).** BLV face indices whose bake material is transparent to shadow
 rays: they are lit, bounce light and receive their own lightmap, but cast no shadow. MM9's world models (its
@@ -202,7 +202,7 @@ no `u_indoorDaylight` term. A map whose sidecar is version 1 draws as before (on
 Cost on such a map: a second page texture of the same size and one more fetch per lightmapped pixel. Sturmford City:
 noon 85 / midnight 72 before, see the city README for after.
 
-## Format (`<map>.lighting`, versions 1 and 2)
+## Format (`<map>.lighting`, versions 1–2)
 
 Little endian. Magic `OYILIT1\0` (the indoor member of the `OYMLIT1` outdoor family). Lengths, offsets, counts, page
 references, finite values, dependency paths and RLE spans are validated; trailing data is rejected.
@@ -210,11 +210,11 @@ references, finite values, dependency paths and RLE spans are validated; trailin
 | Offset | Type | Meaning |
 | --- | --- | --- |
 | 0 | 8 bytes | Magic |
-| 8, 12 | u32 | Version 1, header bytes 64 |
+| 8, 12 | u32 | Version and header size (64) |
 | 16 | u64 | FNV-1a 64 of the BLV bytes the bake was made from |
 | 24, 28 | u32 | BLV face count, sector count |
 | 32, 36 | u32 | Page count, dependency count |
-| 40, 44, 48, 52, 56 | u32 | Offsets: page records (64), face records, sector records, dependencies, pixel data |
+| 40, 44, 48, 52, 56 | u32 | Offsets: page records (start after the header), face records, sector records, dependencies, pixel data |
 | 60 | u32 | File length |
 
 - **Page** (16 bytes): width, height, absolute payload offset, payload bytes. Payloads are adjacent in page order and
@@ -232,6 +232,36 @@ references, finite values, dependency paths and RLE spans are validated; trailin
 - **Dependency**: path length u32, FNV-1a 64 u64, UTF-8 path rooted at `engine/` or `worlds/`. The producer records
   the BLV, its scene file, every drawn face's texture and the installed recipe (`<map>.bake.json`, which holds the
   profile, Blender version and producer hashes).
+
+### Directional bake
+
+Pass `--directional scene:ID` or `--directional extra:INDEX` to the Cycles baker once per selected static source.
+Use the `source` ID in the export's `lights` records or the zero-based index in `--extra-lights`. Each selected
+light adds one direct-only pass per page with scene geometry still casting shadows. The baker weights the direction
+toward each light by its visible direct luminance after exposure and clipping, then divides the sum by the greater
+of the base luminance and the sum of the selected luminances. Ambient and bounce reduce the moment's weight and
+opposing directions cancel. Movers, emitters, translucent and registered liquid charts receive neutral moments.
+
+Install `<map>.lightdir` beside the `.lighting` and `.bake.json` from the same run. The `.lighting` remains
+version 1 for Cycles, or version 2 for a bake with separate daylight. Older builds use those pages as usual.
+
+### Format (`<map>.lightdir`, version 1)
+
+Little endian. The header uses the same conventions as [outdoor lamps](../tools/lighting/baked_outdoors/FORMAT.md#lamps-maplamps).
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | 8 bytes | `OYMLDR1\0` |
+| 8, 12 | u32 | Version (1), header size (44) |
+| 16, 24, 32 | u64 | FNV-1a 64 of the BLV, `.lighting` byte length, FNV-1a 64 of `.lighting` |
+| 40 | u32 | Number of base RGBM pages |
+
+Each page starts with width, height and RLE byte count (three u32), then the RLE payload. The page size, UVs and
+row order match its RGBM page. BGRA stores the BLV world-space unit vector toward the light in BGR (z, y, x),
+quantized as `round((v * 0.5 + 0.5) * 255)`, and its share (the moment's clamped length) in alpha. A zero-share
+texel is `(128, 128, 128, 0)`. After the pages come the dependency count (u32) and the standard dependency records
+for `.lighting`, the map, its scene when present, and any extra liquid recipes used to classify direction-only
+receivers. `tools/lighting/stale_bakes.py --check` verifies these sources.
 
 ## Runtime
 

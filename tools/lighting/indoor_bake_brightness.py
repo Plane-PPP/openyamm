@@ -36,12 +36,23 @@ SAMPLE_AREA = 32.0 * 32.0
 
 def read_lighting(path):
     data = path.read_bytes()
-    magic, _version, _header, _hash, face_count, _sectors, page_count, _deps, page_off, face_off = \
-        struct.unpack_from('<8sIIQ6I', data, 0)[:10]
+    magic, version, header, _hash, face_count, _sectors, page_count, _deps, page_off, face_off = \
+        struct.unpack_from('<8sIIQ6I', data, 0)
     if magic != b'OYILIT1\0':
         raise ValueError(f'{path}: not an indoor lighting file')
+    if version not in (1, 2, 3) or header != (68 if version == 3 else 64):
+        raise ValueError(f'{path}: unsupported indoor lighting version or header size')
+    # Measure the base RGBM, excluding the separately scaled daylight and the signed direction.
+    stride = version
+    if version == 3:
+        flags, = struct.unpack_from('<I', data, 64)
+        if flags & ~1:
+            raise ValueError(f'{path}: invalid directional lighting page flags')
+        stride = 2 + (flags & 1)
+    if not page_count or page_count % stride:
+        raise ValueError(f'{path}: invalid indoor lighting page count')
     pages = []
-    for index in range(page_count):
+    for index in range(0, page_count, stride):
         width, height, offset, size = struct.unpack_from('<4I', data, page_off + 16 * index)
         payload = np.frombuffer(data, np.uint8, size, offset)
         texels = np.empty((width * height, 4), np.uint8)
@@ -61,7 +72,9 @@ def read_lighting(path):
     faces = []
     for index in range(face_count):
         page, _flags, *axes = struct.unpack_from('<HH8f', data, face_off + 36 * index)
-        faces.append(None if page == 0xFFFF else (page, np.array(axes[:4]), np.array(axes[4:])))
+        if page != 0xFFFF and (page >= page_count or page % stride):
+            raise ValueError(f'{path}: face references a missing base lighting page')
+        faces.append(None if page == 0xFFFF else (page // stride, np.array(axes[:4]), np.array(axes[4:])))
     return pages, faces
 
 

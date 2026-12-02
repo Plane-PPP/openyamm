@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""List the lighting bakes (outdoor ODM and indoor BLV, and an outdoor bake's lamps and land-shade states) that are
-older than a file they were baked from, and rewrite the note of them (<assets>/STALE_LIGHTING_BAKES.txt) to match: every stale bake with its
-changed sources, no note when none is stale. The game loads bakes without checking their sources (an indoor bake of
-other geometry it ignores); run this before a release or a commit and re-bake what it lists (bake_outdoor.py /
-bake_all_outdoors.py; indoor maps: bake_indoor.py; a <map>.lamps: bake_lamps.py, after its bake; a <map>.landshade
-comes with its bake and is stale when it lies over other lighting bytes).
+"""List the lighting bakes (outdoor ODM and indoor BLV, an outdoor bake's lamps and land-shade states, and an indoor
+bake's directions) that are older than a file they were baked from, and rewrite the note of them
+(<assets>/STALE_LIGHTING_BAKES.txt) to match: every stale bake with its changed sources, no note when none is stale.
+The game loads bakes without checking their sources (an indoor bake of other geometry it ignores); run this before a
+release or a commit and re-bake what it lists (bake_outdoor.py / bake_all_outdoors.py; indoor maps: bake_indoor.py; a
+<map>.lamps: bake_lamps.py, after its bake; a <map>.landshade comes with its bake and is stale when it lies over other
+lighting bytes; a <map>.lightdir: bake_indoor.py --directional).
 Exit status 1 while any bake is stale. Usage: stale_bakes.py [--assets assets_dev] [--check]"""
 import argparse
 import json
@@ -68,6 +69,12 @@ def stale_bakes(assets):
         lighting = shade.with_suffix('.lighting')
         if source_hash(lighting, cache) != read_land_shade(shade.read_bytes())['lighting_hash']:
             stale[str(shade.relative_to(assets))] = [str(lighting.relative_to(assets))]
+    for direction in sorted((assets / 'worlds').glob('*/maps/*.lightdir')):
+        from baked_direction import lightdir_dependencies
+        changed = [name for name, expected in lightdir_dependencies(direction)
+                   if source_hash(dependency_file(assets, name), cache) != expected]
+        if changed:
+            stale[str(direction.relative_to(assets))] = changed
     CACHE.parent.mkdir(exist_ok=True)
     CACHE.write_text(json.dumps(cache))
     return stale

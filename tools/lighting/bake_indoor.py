@@ -10,7 +10,7 @@ over the runtime's four-per-point cap, MM9's directional lights); the profile's 
 (a separate pair of passes, scaled by `sky_scale`). Translucent faces (the scene's `translucency`,
 devdocs/INDOOR_TRANSLUCENT_FACES.md) scatter their alpha of the light and let the rest through. Output in <dir>: `<map>.lighting` (format: devdocs/
 INDOOR_BAKED_LIGHTING.md), its recipe `<map>.bake.json`, report.json and the raw passes (*.npy). Nothing is installed:
-copy the lighting/recipe pair beside the map (or, for a review root, install it with its own tool).
+copy the lighting, recipe and any .lightdir beside the map (or, for a review root, install them with its own tool).
 
 Lighting units are the indoor renderer's (the multiplier on the texture colour): a lit texel facing a light carries
 exactly the runtime's static light, `1.35 * alpha * colour * (1 - d^2/r^2)^2`, times the surface's cosine and its
@@ -40,10 +40,12 @@ from bake_geometry import (dilation_sources, fnv, indoor_chart_groups,  # noqa: 
                            newell_normal, pack_lightmap_charts, plane_chart_basis, rgbm, rle_bgra)
 from bake_assets import bake_texture_paths, dependency_name, liquid_face_colours  # noqa: E402
 from bake_denoise import ChartDenoiser  # noqa: E402
+from baked_direction import encode_moment, write_lightdir  # noqa: E402
 
 MAGIC = b'OYILIT1\0'
 VERSION = 1
 HEADER = 64
+LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 NO_PAGE = 0xffff
 # The face attribute of an indoor sky face (FaceEnums.h IndoorSky): it shows the sky, so it neither casts nor receives.
 INDOOR_SKY = 0x00400000
@@ -378,7 +380,7 @@ def make_mesh(name, faces, materials, with_uv=False):
     return obj
 
 
-def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, emitters):
+def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, emitters, directional):
     bpy.ops.object.select_all(action='SELECT')
     bpy.ops.object.delete(use_global=False)
     blender_scene = bpy.context.scene
@@ -512,29 +514,35 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
             bake.use_pass_direct, bake.use_pass_indirect, bake.use_pass_color = False, False, True
             np.save(out / f'page_{page}_albedo.npy', bake_pixels('DIFFUSE'))
         bake.use_pass_color = False
-        for term in TERMS + (SKY_TERMS if emissive else []):
+        terms = [(term, None) for term in TERMS + (SKY_TERMS if emissive else [])]
+        terms += [(f'direction_{index}', light_objects[index]) for index in directional]
+        for term, source in terms:
             # The lamps' passes, then the emitters' (sky light): each with the other's sources off.
             sky = term in SKY_TERMS
             for lamp in light_objects:
-                lamp.hide_render = sky
+                lamp.hide_render = sky or (source is not None and source != lamp)
             for bsdf, strength in emissive:
                 bsdf.inputs['Emission Strength'].default_value = strength if sky else 0
-            bake.use_pass_direct = term in ('direct', 'sky_direct')
+            bake.use_pass_direct = term in ('direct', 'sky_direct') or source is not None
             bake.use_pass_indirect = term in ('indirect', 'sky_indirect')
             start = time.monotonic()
             pixels = bake_pixels('DIFFUSE')
             np.save(out / f'page_{page}_{term}.npy', pixels)
-            passes[(page, term)] = pixels
+            if source is None:
+                passes[(page, term)] = pixels
             print('BAKED', page, term, f'{width}x{height}', round(time.monotonic() - start, 1), 's',
                   float(pixels[:, :, :3].max()), flush=True)
         bpy.data.images.remove(target)
     return passes
 
 
-def denoise_passes(charts, dimensions, passes, out):
-    """Filter scalar light contributions before dilating the atlas."""
+def denoise_passes(charts, dimensions, passes, directional, out):
+    """Filter scalar light contributions before forming the signed moment or dilating the atlas."""
     with ChartDenoiser(bpy.app.binary_path, bpy.context.scene.render.threads) as denoiser:
         for page in range(len(dimensions)):
+            for index in directional:
+                term = f'direction_{index}'
+                passes[(page, term)] = np.load(out / f'page_{page}_{term}.npy', mmap_mode='c')
             albedo = np.load(out / f'page_{page}_albedo.npy', mmap_mode='r')
             normal = np.load(out / f'page_{page}_normal.npy', mmap_mode='r')
             direct = passes[(page, 'direct')]
@@ -594,11 +602,105 @@ def exposure_scale(raws, colours, masks, caps, weights, profile):
     return round(low, 4)
 
 
-def compose(scene, charts, dimensions, profile, passes, colour_of):
-    """RGBM pages, per-sector actor ambient and rendered statistics.
+def directional_indices(selectors, scene_lights, extra_lights):
+    """Resolve exported static source IDs and zero-based bake-only indices."""
+    selected = {}
+    for selector in selectors:
+        kind, _, identifier = selector.partition(':')
+        candidates = []
+        if identifier.isdecimal():
+            value = int(identifier)
+            if kind == 'scene':
+                candidates = [i for i, light in enumerate(scene_lights) if light['source'] == value]
+            elif kind == 'extra' and value < len(extra_lights):
+                candidates = [len(scene_lights) + value]
+        if len(candidates) != 1 or candidates[0] in selected:
+            raise ValueError(f'Unknown, ambiguous or repeated directional source: {selector}')
+        index = candidates[0]
+        selected[index] = (scene_lights + extra_lights)[index]['position']
+    return selected
+
+
+def chart_world_positions(chart, columns, rows):
+    """Receiver positions at texel centres, reconstructed on the projected triangles."""
+    x, y, w, h = chart['rect']
+    member = chart['members'][0]
+    normal = np.asarray(member['normal'], dtype=np.float32)
+    u, v = np.asarray([chart['axis_u'], chart['axis_v']], dtype=np.float32)
+    du = chart['lo'][0] + (columns - x) * chart['span'][0] / (w - 1)
+    dv = chart['lo'][1] + (rows - y) * chart['span'][1] / (h - 1)
+    points = du[None, :, None] * u + dv[:, None, None] * v
+    if chart['projected']:
+        depth = np.cross(u, v)
+        # First fill with the reference plane, then reconstruct interior texels on their receiver.
+        points += ((np.dot(member['points'][0], normal) - points @ normal)
+                   / (normal @ depth))[:, :, None] * depth
+        for receiver in chart['members']:
+            verts = np.asarray(receiver['points'], dtype=np.float32)
+            uv = verts @ np.stack([u, v]).T
+            ii = np.flatnonzero((du >= uv[:, 0].min()) & (du <= uv[:, 0].max()))
+            jj = np.flatnonzero((dv >= uv[:, 1].min()) & (dv <= uv[:, 1].max()))
+            if not (len(ii) and len(jj)):
+                continue
+            xy = np.stack(np.meshgrid(du[ii], dv[jj]), axis=-1)
+            a, b = uv[1:] - uv[0]
+            det = a[0] * b[1] - a[1] * b[0]
+            dx, dy = (xy - uv[0]).transpose(2, 0, 1)
+            t, q = (dx * b[1] - dy * b[0]) / det, (a[0] * dy - a[1] * dx) / det
+            r, c = np.where((t >= -1e-5) & (q >= -1e-5) & (t + q <= 1 + 1e-5))
+            points[jj[r], ii[c]] = verts[0] + t[r, c, None] * (verts[1] - verts[0]) \
+                + q[r, c, None] * (verts[2] - verts[0])
+    else:
+        points += np.dot(member['points'][0], normal) * normal
+    return points
+
+
+def directional_page(page, charts, ids, coverage, raw, lighting, scale, padding, directional, out, passes):
+    """Weighted direct-light moment in BLV world axes at the covered texels."""
+    height, width = ids.shape
+    positions = np.zeros((height, width, 3), dtype=np.float32)
+    valid = np.zeros((height, width), dtype=bool)
+    for index, chart in enumerate(charts):
+        if (chart['page'] != page or chart['emitter'] is not None or chart['translucent']
+                or any(m['face']['mover'] or m['face'].get('liquid', False)
+                       or m['face']['texture'].lower() in LIQUID_ALBEDO for m in chart['members'])):
+            continue
+        x, y, w, h = chart['rect']
+        rows = slice(max(0, y - padding), y + h + padding)
+        cols = slice(max(0, x - padding), x + w + padding)
+        mask = (ids[rows, cols] == index) & (coverage[rows, cols] > 0)
+        points = chart_world_positions(chart, np.arange(width)[cols], np.arange(height)[rows])
+        positions[rows, cols][mask] = points[mask]
+        valid[rows, cols] |= mask
+
+    # Apply the same exposure and channel clipping as RGBM to the isolated direct passes.
+    keep = np.clip(lighting[valid] / np.maximum(raw[valid], 1e-8), 0, 1)
+    total = np.zeros(np.count_nonzero(valid), dtype=np.float32)
+    moment = np.zeros((len(total), 3), dtype=np.float32)
+    points = positions[valid]
+    for index, position in directional.items():
+        term = f'direction_{index}'
+        pixels = passes.get((page, term))
+        if pixels is None:
+            pixels = np.load(out / f'page_{page}_{term}.npy', mmap_mode='r')
+        direct = np.maximum(pixels[valid, :3], 0) * keep * scale
+        weight = direct @ LUMA
+        offset = np.asarray(position, dtype=np.float32) - points
+        distance = np.linalg.norm(offset, axis=1)
+        moment += offset * (weight / np.maximum(distance, 1e-8))[:, None]
+        total += weight
+    denominator = np.maximum(np.maximum(lighting[valid] @ LUMA, total), 1e-8)
+    vectors = np.zeros_like(positions)
+    vectors[valid] = moment / denominator[:, None]
+    return vectors
+
+
+def compose(scene, charts, dimensions, profile, passes, colour_of, directional=None, out=None):
+    """RGBM pages, per-sector actor ambient, rendered statistics and optional encoded direction pages.
     colour_of(texture) is the texture's mean sRGB colour."""
     ids = chart_ids(charts, dimensions, profile['padding'])
     pages = []
+    directions = []
     sector_sum = np.zeros((scene['sector_count'], 3))
     sector_weight = np.zeros(scene['sector_count'])
     floors = np.array([profile['ambient_scale'] * scene['sector_ambient'][chart['sector']] for chart in charts]
@@ -655,9 +757,16 @@ def compose(scene, charts, dimensions, profile, passes, colour_of):
         # (and a `rendered_limit` ceiling lower on bright textures).
         lighting = np.minimum(scale * raw, caps[page])
         lighting[ids[page] < 0] = 0
+        if directional:
+            vectors = directional_page(page, charts, ids[page], coverage, scale * raw, lighting,
+                                       scale * profile['direct_scale'], profile['padding'], directional, out, passes)
         if profile['continuous_charts'] or profile['denoise']:
             sources = dilation_sources(coverage, ids[page], profile['padding'])
             lighting = lighting.reshape(-1, 3)[sources]
+            if directional:
+                vectors = vectors.reshape(-1, 3)[sources]
+        if directional:
+            directions.append(rle_bgra(encode_moment(vectors)))
         # Translucent glass at least as bright as the profile's `glass` level for its texture (MM9's preprocessor
         # lights a translucent surface from both sides, unshadowed; the bake gives a pane only its front's light).
         for index, chart in enumerate(charts):
@@ -698,7 +807,7 @@ def compose(scene, charts, dimensions, profile, passes, colour_of):
     stats = {'exposure_scale': scale, 'rendered_mean': round(after[0], 1), 'rendered_clip': round(after[1], 2),
              'unlimited_mean': round(before[0], 1), 'unlimited_clip': round(before[1], 2)}
     print('RENDERED', json.dumps(stats), flush=True)
-    return pages, sector_ambient, stats
+    return pages, sector_ambient, stats, directions
 
 
 def write_lighting(path, scene, charts, dimensions, pages, sector_ambient, deps, geometry_hash):
@@ -761,7 +870,11 @@ def main():
     parser.add_argument('--extra-lights', type=Path,
                         help='JSON list of bake-only lights ({position, radius, color, alpha}, native units; '
                              'with direction and fov (full cone, degrees): a spot)')
+    parser.add_argument('--directional', action='append', metavar='scene:ID|extra:INDEX',
+                        help='Isolate this static light in an extra Cycles direct pass per page (repeatable)')
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
+    if args.directional and args.layout_only:
+        parser.error('--directional requires rendered passes')
     if args.recompose and args.layout_only:
         parser.error('--recompose requires rendered passes')
     assets = args.assets.resolve()
@@ -816,9 +929,18 @@ def main():
     for light in extra_lights:
         if light['radius'] <= 0 or len(light['position']) != 3 or len(light['color']) != 3:
             raise ValueError('Invalid extra light: ' + json.dumps(light))
-    receipt = out / 'chart_trace.json'
+    selectors_path = out / 'directional_sources.json'
+    receipt = out / 'directional_trace.json'
     if not args.recompose:
         receipt.unlink(missing_ok=True)
+    if args.recompose:
+        selectors = json.loads(selectors_path.read_text()) if selectors_path.exists() else []
+        if args.directional and args.directional != selectors:
+            raise ValueError('Directional sources changed since the saved passes')
+    else:
+        selectors = args.directional or []
+        selectors_path.write_text(json.dumps(selectors) + '\n')
+    directional = directional_indices(selectors, scene['lights'], extra_lights)
     recipe = {'profile': profile, 'extra_lights': extra_lights, 'backend': bpy.app.version_string,
               'producer_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'geometry_helper_sha256': hashlib.sha256(
@@ -836,24 +958,28 @@ def main():
     texels = sum(w * h for w, h in dimensions)
     print('CHARTS', len(charts), 'pages', dimensions, 'texels', texels, flush=True)
     start = time.monotonic()
+    direction_deps = deps.copy()
     for texture in sorted({f['texture'].lower() for f in scene['faces']
                            if f['visible'] and not f['attributes'] & INDOOR_SKY}):
         if texture in liquid_colours:
             if profile['continuous_charts'] or texture not in texture_paths:
                 dependency(liquids_path[texture])
+            elif directional:
+                path = liquids_path[texture]
+                direction_deps[dependency_name(assets, path, extra_sources)] = fnv(path.read_bytes())
         if texture not in texture_paths and texture in liquid_colours:
             continue
         if texture not in texture_paths:
             raise ValueError('Missing authoritative bake material: ' + texture)
         dependency(texture_paths[texture])
-    # Saved passes with chart processing must match all tracing inputs.
-    traced = profile['continuous_charts'] or profile['denoise'] or receipt.exists()
+    # Saved passes with projected UVs or separate direction must match all tracing inputs.
+    traced = directional or profile['continuous_charts'] or profile['denoise'] or receipt.exists()
     if traced:
         compose_keys = {'direct_scale', 'bounce_scale', 'ambient_scale', 'ambient_colour',
                         'blur_radius', 'sky_scale', 'sky_bounce_scale', 'max_lighting', 'rendered_limit'}
         trace = {'profile': {key: value for key, value in profile.items() if key not in compose_keys},
                  'scene': hashlib.sha256(scene_path.read_bytes()).hexdigest(),
-                 'inputs': deps, 'extra_lights': extra_lights,
+                 'inputs': {**deps, **direction_deps}, 'sources': selectors, 'extra_lights': extra_lights,
                  'backend': bpy.app.version_string, 'producer': recipe['producer_sha256'],
                  'geometry_helper': recipe['geometry_helper_sha256']}
         if profile['denoise']:
@@ -863,6 +989,7 @@ def main():
             raise ValueError('Trace inputs changed; bake again without --recompose')
     (out / recipe_name.name).write_text(json.dumps(recipe, sort_keys=True, indent=2) + '\n')
     deps[str(recipe_name)] = fnv((out / recipe_name.name).read_bytes())
+    directions = []
     denoise_seconds = 0.0
     bpy.context.scene.render.threads_mode = 'FIXED'
     bpy.context.scene.render.threads = int(os.environ.get('SAFE_HEAVY_JOBS', '4'))
@@ -886,12 +1013,12 @@ def main():
                       for page in range(len(dimensions)) for term in terms}
         else:
             passes = bake_passes(scene, charts, dimensions, profile, texture_paths, out,
-                                 scene['lights'] + extra_lights, emitters)
+                                 scene['lights'] + extra_lights, emitters, directional)
             if traced:
                 receipt.write_text(json.dumps({'sha256': signature}) + '\n')
         if profile['denoise']:
             filter_start = time.monotonic()
-            denoise_passes(charts, dimensions, passes, out)
+            denoise_passes(charts, dimensions, passes, directional, out)
             denoise_seconds = time.monotonic() - filter_start
             print('DENOISED', round(denoise_seconds, 1), 's', flush=True)
         bake_seconds = time.monotonic() - start
@@ -905,14 +1032,21 @@ def main():
                                     texture_display_colour(texture_paths[texture]))
             return display[texture]
 
-        pages, sector_ambient, rendered = compose(scene, charts, dimensions, profile, passes, colour_of)
+        pages, sector_ambient, rendered, directions = compose(
+            scene, charts, dimensions, profile, passes, colour_of, directional, out)
     compressed = write_lighting(output, scene, charts, dimensions, pages, sector_ambient, deps, geometry_hash)
+    if directions:
+        lighting_name = str(Path(scene['geometry_path']).with_suffix('.lighting'))
+        write_lightdir(output, lighting_name, dimensions, directions, geometry_hash, direction_deps)
+    else:
+        output.with_suffix('.lightdir').unlink(missing_ok=True)
     report = {'profile': profile, 'blender': bpy.app.version_string, 'charts': len(charts),
               'faces_lightmapped': sum(len(c['members']) for c in charts), 'face_count': scene['face_count'],
               'movers_lightmapped': sum(1 for c in charts for m in c['members'] if m['face']['mover']),
               'emitter_faces': len(emitters),
               'translucent_faces': sum(1 for f in scene['faces'] if 'translucency' in f),
               'lights': len(scene['lights']), 'extra_lights': len(extra_lights), 'pages': dimensions, 'texels': texels,
+              'directional_sources': selectors, 'directional_bytes': sum(map(len, directions)),
               'compressed_bytes': compressed, 'output_bytes': output.stat().st_size,
               'bake_seconds': round(bake_seconds, 1), 'denoise_seconds': round(denoise_seconds, 1),
               'recomposed': args.recompose,

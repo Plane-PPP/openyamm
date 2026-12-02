@@ -23,6 +23,7 @@
 #include "game/render/TextureFiltering.h"
 #include "game/SpriteObjectDefs.h"
 #include "game/StringUtils.h"
+#include "game/render/lighting/BakedLightingFormat.h"
 #include "game/tables/LiquidTable.h"
 #include "game/tables/TextureFrameTable.h"
 #include "engine/AssetScaleTier.h"
@@ -5019,6 +5020,14 @@ std::optional<MapAssetInfo> MapAssetLoader::load(
                 {
                     assetInfo.lightingDataPath = *lightingDataPath;
                     assetInfo.lightingDataSize = lightingDataBytes->size();
+                    const std::string directionName =
+                        lightingDataFileName->substr(0, lightingDataFileName->size() - 9) + ".lightdir";
+                    if (const auto directionPath = findAssetPath(assetFileSystem, map.worldId, directionName))
+                    {
+                        lighting->directionPath = *directionPath;
+                        lighting->lightingByteCount = lightingDataBytes->size();
+                        lighting->lightingHash = BakedLightingFormat::contentHash(*lightingDataBytes);
+                    }
                     assetInfo.indoorMapData->bakedLighting =
                         std::make_shared<const IndoorBakedLighting>(std::move(*lighting));
                     logStageComplete("indoor baked lighting loaded");

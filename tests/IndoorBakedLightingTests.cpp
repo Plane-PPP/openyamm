@@ -181,6 +181,53 @@ TEST_CASE("indoor baked lighting version 2 pairs each page with its daylight pag
     CHECK_FALSE(OpenYAMM::Game::loadIndoorBakedLighting(otherSize, geometry, makeMapData(), error).has_value());
 }
 
+TEST_CASE("indoor light direction belongs to the exact base RGBM pages")
+{
+    const std::vector<uint8_t> geometry = {1, 2, 3, 4};
+    std::string error;
+    for (bool daylight : {false, true})
+    {
+        const auto lightingBytes = makeLightingBytes(geometry, daylight);
+        auto lighting = OpenYAMM::Game::loadIndoorBakedLighting(lightingBytes, geometry, makeMapData(), error);
+        REQUIRE_MESSAGE(lighting.has_value(), error);
+        lighting->lightingByteCount = lightingBytes.size();
+        lighting->lightingHash = OpenYAMM::Game::BakedLightingFormat::contentHash(lightingBytes);
+
+        std::vector<uint8_t> bytes = {'O', 'Y', 'M', 'L', 'D', 'R', '1', 0};
+        appendU32(bytes, 1);
+        appendU32(bytes, 44);
+        appendU64(bytes, lighting->geometryHash);
+        appendU64(bytes, lighting->lightingByteCount);
+        appendU64(bytes, lighting->lightingHash);
+        for (uint32_t value : {1u, 2u, 1u, 5u})  // Page count, width, height, RLE bytes.
+        {
+            appendU32(bytes, value);
+        }
+        bytes.insert(bytes.end(), {0x81, 0x80, 0x80, 0xff, 0x40});  // Two +X texels, share 64/255.
+        appendU32(bytes, 2);
+        for (std::string path : {"worlds/mm9/maps/test.blv", "worlds/mm9/maps/test.lighting"})
+        {
+            appendU32(bytes, uint32_t(path.size()));
+            appendU64(bytes, path.ends_with(".blv") ? lighting->geometryHash : lighting->lightingHash);
+            bytes.insert(bytes.end(), path.begin(), path.end());
+        }
+        const auto pages = OpenYAMM::Game::loadIndoorBakedDirection(bytes, *lighting, error);
+        REQUIRE_MESSAGE(pages.has_value(), error);
+        REQUIRE(pages->size() == 1);
+        CHECK((*pages)[0].decodePixels() == std::vector<uint32_t>{0x40ff8080u, 0x40ff8080u});
+        CHECK(lighting->daylightPages.size() == size_t(daylight));
+
+        for (size_t offset : {16u, 24u, 32u, 40u, 44u, 56u})
+        {
+            auto bad = bytes;
+            bad[offset] ^= 1;  // Geometry, length, bake hash, count, dimensions, and RLE.
+            CHECK_FALSE(OpenYAMM::Game::loadIndoorBakedDirection(bad, *lighting, error).has_value());
+        }
+        bytes.pop_back();
+        CHECK_FALSE(OpenYAMM::Game::loadIndoorBakedDirection(bytes, *lighting, error).has_value());
+    }
+}
+
 TEST_CASE("indoor baked lighting of other geometry is stale and ignored")
 {
     const std::vector<uint8_t> geometry = {1, 2, 3, 4};

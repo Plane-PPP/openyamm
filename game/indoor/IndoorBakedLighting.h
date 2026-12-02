@@ -20,7 +20,7 @@ struct IndoorBakedLightingPage
 {
     uint32_t width = 0;
     uint32_t height = 0;
-    // RLE spans of BGRM texels (BakedLightingFormat::decodeRle), validated at load and decoded for upload.
+    // RLE spans of BGRM or direction BGRA texels (BakedLightingFormat::decodeRle), validated at load and decoded for upload.
     std::vector<uint8_t> rle;
 
     std::vector<uint32_t> decodePixels() const;
@@ -87,8 +87,12 @@ struct IndoorBakedLighting
     // Version 2 (a map open to the sky, devdocs/INDOOR_BAKED_LIGHTING.md "Daylight pages"): per page, the share of its
     // light that is the open air's (ambient and sun at noon), the same size; `pages` then holds the rest (lamps,
     // interiors). Noon light is the sum; the renderer scales the daylight share by the time of day on the faces of
-    // sectors open to the sky. Empty for version 1 (every other bake).
+    // sectors open to the sky. Empty for bakes without a separate daylight share.
     std::vector<IndoorBakedLightingPage> daylightPages;
+    // A companion in the asset filesystem, read only when directional rendering is enabled.
+    std::string directionPath;
+    size_t lightingByteCount = 0;
+    uint64_t lightingHash = 0;
     // One per BLV face, in face order.
     std::vector<IndoorBakedLightingFace> faces;
     // Per sector: the bake's bounce and ambient floor averaged over the sector's surfaces (RGB, lighting units). Actors,
@@ -125,5 +129,10 @@ std::optional<IndoorBakedLighting> loadIndoorBakedLighting(
     const std::vector<uint8_t> &lightingBytes,
     const std::vector<uint8_t> &geometryBytes,
     const IndoorMapData &indoorMapData,
+    std::string &errorMessage);
+// One world-space direction/share page for each base RGBM page of a v1 or v2 bake.
+std::optional<std::vector<IndoorBakedLightingPage>> loadIndoorBakedDirection(
+    const std::vector<uint8_t> &bytes,
+    const IndoorBakedLighting &lighting,
     std::string &errorMessage);
 }

@@ -331,4 +331,87 @@ std::optional<IndoorBakedLighting> loadIndoorBakedLighting(
 
     return result;
 }
+
+std::optional<std::vector<IndoorBakedLightingPage>> loadIndoorBakedDirection(
+    const std::vector<uint8_t> &bytes,
+    const IndoorBakedLighting &lighting,
+    std::string &errorMessage)
+{
+    const auto fail = [&errorMessage](const char *pReason) -> std::optional<std::vector<IndoorBakedLightingPage>>
+    {
+        errorMessage = pReason;
+        return std::nullopt;
+    };
+    constexpr std::array<uint8_t, 8> Magic = {'O', 'Y', 'M', 'L', 'D', 'R', '1', 0};
+    constexpr uint32_t DirectionHeaderSize = 44;
+    constexpr size_t DirectionPageRecordSize = 12;
+    if (bytes.size() < DirectionHeaderSize || !std::equal(Magic.begin(), Magic.end(), bytes.begin())
+        || readU32(bytes, 8) != 1 || readU32(bytes, 12) != DirectionHeaderSize)
+    {
+        return fail("invalid indoor light direction header");
+    }
+    if (readU64(bytes, 16) != lighting.geometryHash || readU64(bytes, 24) != lighting.lightingByteCount
+        || readU64(bytes, 32) != lighting.lightingHash || readU32(bytes, 40) != lighting.pages.size())
+    {
+        return fail("indoor light direction was baked for other lighting");
+    }
+
+    size_t cursor = DirectionHeaderSize;
+    std::vector<IndoorBakedLightingPage> pages;
+    pages.reserve(lighting.pages.size());
+    for (const IndoorBakedLightingPage &base : lighting.pages)
+    {
+        if (bytes.size() - cursor < DirectionPageRecordSize)
+        {
+            return fail("truncated indoor light direction page");
+        }
+        const uint32_t width = readU32(bytes, cursor);
+        const uint32_t height = readU32(bytes, cursor + 4);
+        const uint32_t size = readU32(bytes, cursor + 8);
+        cursor += DirectionPageRecordSize;
+        if (width != base.width || height != base.height || size == 0 || size > bytes.size() - cursor
+            || !BakedLightingFormat::decodeRle(bytes, cursor, size, size_t(width) * height, nullptr))
+        {
+            return fail("invalid indoor light direction page dimensions or compression");
+        }
+        IndoorBakedLightingPage &page = pages.emplace_back();
+        page.width = width;
+        page.height = height;
+        page.rle.assign(bytes.begin() + cursor, bytes.begin() + cursor + size);
+        cursor += size;
+    }
+
+    // The audit checks the sources. The runtime validates their records and the exact base bake above.
+    if (bytes.size() - cursor < 4)
+    {
+        return fail("truncated indoor light direction dependencies");
+    }
+    const uint32_t dependencyCount = readU32(bytes, cursor);
+    cursor += 4;
+    if (dependencyCount < 2 || dependencyCount > 100000)
+    {
+        return fail("invalid indoor light direction dependency count");
+    }
+    for (uint32_t index = 0; index < dependencyCount; ++index)
+    {
+        if (bytes.size() - cursor < 12)
+        {
+            return fail("truncated indoor light direction dependency");
+        }
+        const uint32_t length = readU32(bytes, cursor);
+        cursor += 12;
+        if (length == 0 || length > 1024 || length > bytes.size() - cursor
+            || !BakedLightingFormat::validDependencyPath(
+                std::string(reinterpret_cast<const char *>(bytes.data() + cursor), length)))
+        {
+            return fail("invalid indoor light direction dependency path");
+        }
+        cursor += length;
+    }
+    if (cursor != bytes.size())
+    {
+        return fail("indoor light direction has trailing data");
+    }
+    return pages;
+}
 }

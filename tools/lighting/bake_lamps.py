@@ -29,6 +29,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_geometry import rgbm, rle_bgra  # noqa: E402
+from baked_direction import encode_direction  # noqa: E402
 
 # The shaders cap the point lights' sum on a surface at this (getFxLighting).
 LIGHT_LIMIT = 2.0
@@ -205,14 +206,8 @@ def encode_pages(pages, lamps):
         light, toward, share = page
         height, width = share.shape
         lit = np.concatenate([np.minimum(light, LIGHT_LIMIT), np.ones((height, width, 1))], axis=2)
-        direction = np.empty((height, width, 4), dtype=np.uint8)
-        # Stored blue, green, red, alpha: the shader reads x, y, z from red, green, blue.
-        direction[:, :, :3] = np.rint((toward[:, :, ::-1] * 0.5 + 0.5) * 255)
-        direction[:, :, 3] = np.rint(share * 255)
-        # Unlit texels one value, for the run-length encoding.
-        direction[~light.any(axis=2)] = (128, 128, 128, 0)
         light_bytes = rle_bgra(rgbm(lit.astype(np.float32)))
-        direction_bytes = rle_bgra(direction.tobytes())
+        direction_bytes = rle_bgra(encode_direction(toward, share, light.any(axis=2)))
         section += struct.pack('<4I', width, height, len(light_bytes), len(direction_bytes))
         section += light_bytes + direction_bytes
     for entity, position, radius, light in zip(lamps.entities, lamps.positions, lamps.radii, lamps.lights):
