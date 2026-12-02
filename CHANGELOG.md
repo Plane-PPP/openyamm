@@ -1,3 +1,11 @@
+# OpenYAMM 3.8 integration (2026-12-02)
+
+Integrated the official v3.8 tag (with 3.7): Xeen's sixth pin archive fixes, the remade Xeen monsters, Hesper's baked
+decoration lamps, the town lag fix and the new Spanish languages. Minotaur keeps reagent geometry on pickup and the
+`OYMINO1/v207` save writer; the co-op protocol is upstream's 25. On top: the portrait picker's worlds and Add
+Portrait... take a row of their own, and the indoor bake series (continuous charts, chart denoising, `.lightdir`,
+`[video] directional_lightmaps`, `direction_share_scale`). [Integration record](docs/research/openyamm-3.8-integration.md)
+
 # OpenYAMM 3.6 integration (2026-11-30)
 
 Integrated the official v3.6 tag, including Hesper in the Windows desktop package and the updated co-op quest pouch.

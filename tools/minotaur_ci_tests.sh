@@ -15,7 +15,7 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 upstream35 upstream36 native-ui
+            upstream34 upstream35 upstream36 upstream38 indoor-bake native-ui
             maw24)
 fi
 
@@ -106,6 +106,13 @@ for group in "${groups[@]}"; do
             run upstream-36-runtime-tests "$runtime" --source-file='*MonsterLootEventRuntimeTests.cpp'
             runtime_result=$?
             (exit "$((unit_result != 0 ? unit_result : runtime_result))") ;;
+        upstream38)
+            # Test files upstream added or changed in 3.7-3.8 outside the groups above.
+            run upstream-38-unit-tests "$unit" \
+                --source-file='*ItemSetNameTests.cpp,*LightGridTests.cpp,*OutdoorLightingDataTests.cpp,*OutdoorLightingRuntimeTests.cpp' ;;
+        indoor-bake)
+            # The indoor bake series (continuous charts, chart denoising, .lightdir, directional_lightmaps).
+            run indoor-bake-tests "$unit" --source-file='*IndoorBakedLightingTests.cpp' ;;
         native-ui)
             run native-ui-tests "$runtime" --source-file='*NewGameScreenTests.cpp,*PartyCreationSheetTests.cpp,*GameplayUiRuntimeTests.cpp,*GameplaySpellServiceTests.cpp' ;;
         maw24)

@@ -2,6 +2,13 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.8 — port (2026-12-02)
+
+Target `v3.8`, `107ecc4f320648811de436eb9d086b4e9c166533` (it includes 3.7). The Windows patch builds over #57.
+The `OYMINO1/v207` writer still uses schema 206; the co-op protocol is 25. On top of the merge: the portrait
+picker's layout and the indoor bake series with the baked light direction (`[video] directional_lightmaps`, off by
+default). [Integration record for 3.8](research/openyamm-3.8-integration.md)
+
 ## OpenYAMM 3.6 — port (2026-11-30)
 
 Target `v3.6`, `83c23ef71fc3a8a67c1471c56f3d1d7cc2e9cf02`. The Windows patch adds Hesper over the 3.4 #55 base.

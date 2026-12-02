@@ -72,8 +72,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MINOTAUR_UPSTREAM_VERSION: "3.6"
-  MINOTAUR_UPSTREAM_SHA: 83c23ef71fc3a8a67c1471c56f3d1d7cc2e9cf02
+  MINOTAUR_UPSTREAM_VERSION: "3.8"
+  MINOTAUR_UPSTREAM_SHA: 107ecc4f320648811de436eb9d086b4e9c166533
   MINOTAUR_PACKAGE_MODE: ${{ inputs.package_mode || 'update' }}
 
 jobs:
@@ -117,7 +117,7 @@ jobs:
           REQUESTED_BASE: ${{ inputs.baseline_version }}
           PREVIOUS_BUILD_SHA: ${{ inputs.previous_build_sha }}
         run: |
-          version="minotaur-3.6-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          version="minotaur-3.8-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$MINOTAUR_PACKAGE_MODE" = full ]; then
             # A full installation starts a new base (the full desktop release): no patch to an older one.
