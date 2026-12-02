@@ -1,3 +1,25 @@
+# OpenYAMM 3.8 integration and Windows test ZIP (2026-12-02)
+
+Windows run [#59](https://github.com/Plane-PPP/openyamm/actions/runs/46895862428), attempt 1, built source
+`4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa`. The update base is Windows 3.6 #57, source
+`d24d7fc60ce6988a3d624333c7547a33e13ad20d`, version `minotaur-3.6-d24d7fc60ce6-57-1`. The installer applies it to
+exactly #57 (not over #58). Since #57 this build integrates OpenYAMM 3.7 and 3.8, the decoration-row fix of #58, the
+portrait picker's layout and the indoor bake series (`[video] directional_lightmaps`, off by default).
+[Changes since #57](https://github.com/Plane-PPP/openyamm/compare/d24d7fc60ce6988a3d624333c7547a33e13ad20d...4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa) ·
+[Integration and local preflight](https://github.com/Plane-PPP/openyamm/blob/4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa/docs/research/openyamm-3.8-integration.md)
+
+Local preflight repeated the #57 procedure (18 CI groups, 28 release scenarios, the 94-map Roguelike pool, the
+`OYMINO1/v207` writer, packaging, base #57) and the bake series' own tests and GLES shaders. GitHub ran exactly one
+`workflow_dispatch` on this SHA; all five jobs passed.
+
+[Download Windows x64 update #59](https://github.com/Plane-PPP/openyamm/actions/runs/46895862428/artifacts/15624090568)
+until 2026-12-09 15:16 UTC. The ZIP contains 33 changed packs and reuses 360. Size 1,475,854,208 bytes (one part).
+SHA-256 `5079df16559b86c0b21088efeb98900fdbfd945818151e1d87c6ac740f02ea65`, as the GitHub artifact digest.
+
+On this machine, after the port was accepted, Map Studio's windowed game of the same tree showed the portrait picker as
+the research branch's reference frame, and the Medusa slice 0.8-baked-light loaded its city and undercroft bakes
+with and without `directional_lightmaps`. The user's check on Windows 11 is pending.
+
 # OpenYAMM 3.6 integration and Windows test ZIP (2026-11-30)
 
 Windows run [#57](https://github.com/Plane-PPP/openyamm/actions/runs/46370215906), attempt 1, built source
