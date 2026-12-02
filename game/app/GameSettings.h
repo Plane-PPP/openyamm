@@ -240,6 +240,7 @@ struct GameSettings
     bool spriteOutline = false;
     bool textureFiltering = true;
     bool lightmaps = true;
+    bool directionalLightmaps = false;
     // Linear multipliers of the separate baked sun/sky sources; identity preserves the authored bake.
     float bakedSunStrength = 1.0f;
     float bakedSkyStrength = 2.0f;

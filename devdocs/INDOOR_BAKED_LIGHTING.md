@@ -265,6 +265,12 @@ receivers. `tools/lighting/stale_bakes.py --check` verifies these sources.
 
 ## Runtime
 
+With `[video] directional_lightmaps = true`, opaque lightmapped faces with full surface materials use the detailed
+normal and the outdoor lamp response for the directed share of the RGBM light. Indoor diffuse response is bounded
+at 0.35–1.65 before weighting. Its GGX highlight has a roughness floor of 0.42 and a hue-preserving peak cap.
+`render directional_lightmaps on|off` compares the effect. The default is off. The companion payload is read and
+uploaded on enable and released on disable. The map uses ordinary RGBM if the sidecar is missing or fails validation.
+
 - **Load** (`MapAssetLoader`, BLV branch, full presentation only): `<map>.lighting` beside the map is parsed by
   `loadIndoorBakedLighting`; a bake whose geometry hash or face/sector counts differ from the loaded BLV is **stale and
   ignored** (logged: "Ignoring the baked lighting of …"), as is a corrupt one; the map then renders unbaked. A valid

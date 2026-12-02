@@ -1698,6 +1698,10 @@ std::optional<GameSettings> parseGameSettingsDocument(const IniDocument &documen
     {
         parseBoolValue(*value, settings.lightmaps);
     }
+    if (const std::optional<std::string> value = getIniValue(document, "video", "directional_lightmaps"))
+    {
+        parseBoolValue(*value, settings.directionalLightmaps);
+    }
 
     if (const std::optional<std::string> value = getIniValue(document, "video", "terrain_decorations"))
     {
@@ -2873,6 +2877,7 @@ std::vector<SettingsEntry> serializeGameSettings(const GameSettings &settings)
     serializer.add("sharpening", settings.sharpening);
     serializer.add("antialiasing", antialiasingValue(settings.antialiasing));
     serializer.add("lightmaps", boolValue(settings.lightmaps));
+    serializer.add("directional_lightmaps", boolValue(settings.directionalLightmaps));
     serializer.add("baked_sun_strength", *getBakedLightingSetting(settings, "baked_sun_strength"));
     serializer.add("baked_sky_strength", *getBakedLightingSetting(settings, "baked_sky_strength"));
     serializer.add("baked_sun_color", *getBakedLightingSetting(settings, "baked_sun_color"));

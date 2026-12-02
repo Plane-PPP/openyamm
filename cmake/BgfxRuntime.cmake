@@ -108,6 +108,7 @@ function(openyamm_compile_bgfx_shader_for_target sourcePath shaderType outputNam
             "${CMAKE_SOURCE_DIR}/game/shaders/water_surface.sh"
             "${CMAKE_SOURCE_DIR}/game/shaders/liquid_surface.sh"
             "${CMAKE_SOURCE_DIR}/game/shaders/outdoor_baked_lighting.sh"
+            "${CMAKE_SOURCE_DIR}/game/shaders/baked_light_direction.sh"
             "${CMAKE_SOURCE_DIR}/game/shaders/sun_shadows.sh"
             "${CMAKE_SOURCE_DIR}/game/shaders/light_grid.sh"
             "${CMAKE_SOURCE_DIR}/game/shaders/ambient_occlusion.sh"
@@ -619,6 +620,10 @@ function(openyamm_configure_runtime_shaders)
     openyamm_compile_bgfx_shader(
         "${CMAKE_SOURCE_DIR}/game/shaders/fs_indoor_textured_lit.sc" "fragment"
         "fs_indoor_textured_baked_materials.bin" "INDOOR_BAKED=1$<SEMICOLON>SURFACE_MATERIALS=1")
+    openyamm_compile_bgfx_shader(
+        "${CMAKE_SOURCE_DIR}/game/shaders/fs_indoor_textured_lit.sc" "fragment"
+        "fs_indoor_textured_baked_directional.bin"
+        "INDOOR_BAKED=1$<SEMICOLON>SURFACE_MATERIALS=1$<SEMICOLON>INDOOR_DIRECTIONAL=1")
     # Translucent BLV faces (devdocs/INDOOR_TRANSLUCENT_FACES.md): tinted and alpha-blended, vertex-lit or baked.
     openyamm_compile_bgfx_shader(
         "${CMAKE_SOURCE_DIR}/game/shaders/fs_indoor_textured_lit.sc" "fragment" "fs_indoor_textured_translucent.bin"
@@ -673,6 +678,10 @@ function(openyamm_configure_runtime_shaders)
     openyamm_compile_bgfx_shader(
         "${CMAKE_SOURCE_DIR}/game/shaders/fs_indoor_textured_lit.sc" "fragment"
         "fs_indoor_textured_baked_materials_fog.bin" "INDOOR_BAKED=1$<SEMICOLON>INDOOR_FOG=1$<SEMICOLON>SURFACE_MATERIALS=1")
+    openyamm_compile_bgfx_shader(
+        "${CMAKE_SOURCE_DIR}/game/shaders/fs_indoor_textured_lit.sc" "fragment"
+        "fs_indoor_textured_baked_directional_fog.bin"
+        "INDOOR_BAKED=1$<SEMICOLON>INDOOR_FOG=1$<SEMICOLON>SURFACE_MATERIALS=1$<SEMICOLON>INDOOR_DIRECTIONAL=1")
     openyamm_compile_bgfx_shader(
         "${CMAKE_SOURCE_DIR}/game/shaders/fs_indoor_textured_lit.sc" "fragment"
         "fs_indoor_textured_translucent_fog.bin" "INDOOR_FOG=1$<SEMICOLON>INDOOR_TRANSLUCENT=1")
@@ -879,6 +888,7 @@ function(openyamm_configure_runtime_shaders)
         fs_indoor_textured_translucent_glow.bin fs_indoor_textured_baked_translucent_glow.bin
         fs_indoor_textured_translucent_glow_fog.bin fs_indoor_textured_baked_translucent_glow_fog.bin
         fs_indoor_textured_lit_fog.bin fs_indoor_textured_lit_materials_fog.bin fs_indoor_textured_baked_fog.bin
+        fs_indoor_textured_baked_directional.bin fs_indoor_textured_baked_directional_fog.bin
         fs_indoor_textured_baked_materials_fog.bin fs_indoor_textured_translucent_fog.bin
         fs_indoor_textured_baked_translucent_fog.bin fs_indoor_water_fog.bin fs_indoor_water_ripples_fog.bin
         fs_mirror.bin fs_indoor_mirror.bin fs_indoor_mirror_fog.bin

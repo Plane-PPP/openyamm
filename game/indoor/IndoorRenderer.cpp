@@ -70,7 +70,7 @@ namespace
 // The weather sound with the camera under cover on an open-sky map (a house, a tunnel): muffled, as through walls.
 constexpr float CoveredWeatherAudibility = 0.3f;
 constexpr float IndoorCameraVerticalFovDegrees = 60.0f;
-
+constexpr uint8_t IndoorDirectionalLightmapStage = 3;
 constexpr uint64_t IndoorLightmapSamplerFlags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
 bool uploadIndoorLightmapPages(
@@ -4257,6 +4257,8 @@ void IndoorRenderer::render(
         m_bakedLightingActive = bakedLightingWanted;
         m_texturedBatchGeometryRevision = std::numeric_limits<uint64_t>::max();
     }
+    updateDirectionalLightingResources(bakedLightingWanted && settings.surfaceMaterials
+        && settings.directionalLightmaps);
 
     // A surface change (evt.SetTexture, a face hidden by a destructible, a click or the console) shows at once:
     // changed face bits in place where they can be, else a rebuild.
@@ -7325,6 +7327,8 @@ void IndoorRenderer::shutdown()
         m_lightmapTextureHandles.clear();
         m_daylightmapSamplerHandle = BGFX_INVALID_HANDLE;
         m_daylightmapTextureHandles.clear();
+        destroyDirectionalLightingResources(false);
+        m_directionalLightingRequested = false;
         m_indoorBakedDaylightUniformHandle = BGFX_INVALID_HANDLE;
         m_surfaceNormalSamplerHandle = BGFX_INVALID_HANDLE;
         m_surfaceDetailSamplerHandle = BGFX_INVALID_HANDLE;
@@ -11604,8 +11608,21 @@ bool IndoorRenderer::submitTexturedFaces(const TexturedDrawGroup &group, const I
         // Screen-space reflections trace the previous main view, so only main-view draws use them.
         m_surfaceReflectionBinding.bind(viewId == MainViewId && m_surfaceReflectionsEnabled
             && m_pPostProcessing != nullptr ? m_pPostProcessing->reflectionHistory() : nullptr);
-        bgfx::submit(viewId, m_fog.enabled ? m_indoorFogProgramHandles[lightmapped ? 4 : 1]
-            : lightmapped ? m_indoorBakedMaterialProgramHandle : m_indoorLitMaterialProgramHandle);
+        bgfx::ProgramHandle program = m_fog.enabled ? m_indoorFogProgramHandles[lightmapped ? 4 : 1]
+            : lightmapped ? m_indoorBakedMaterialProgramHandle : m_indoorLitMaterialProgramHandle;
+        const bgfx::ProgramHandle directionalProgram = m_fog.enabled ? m_indoorDirectionalFogProgramHandle
+            : m_indoorDirectionalProgramHandle;
+        if (viewId == MainViewId && lightmapped && group.key.waterColorAbgr == 0
+            && size_t(lightmapPage) < m_directionalLightmapTextureHandles.size()
+            && bgfx::isValid(directionalProgram) && bgfx::isValid(group.materialDetail))
+        {
+            // The moment lives in a linear, unmipped texture like RGBM. Its components interpolate before decoding.
+            bindTexture(IndoorDirectionalLightmapStage, m_directionalLightmapSamplerHandle,
+                m_directionalLightmapTextureHandles[size_t(lightmapPage)],
+                TextureFilterProfile::Lightmap, IndoorLightmapSamplerFlags);
+            program = directionalProgram;
+        }
+        bgfx::submit(viewId, program);
         return true;
     }
     bgfx::submit(viewId, m_fog.enabled ? m_indoorFogProgramHandles[lightmapped ? 3 : 0]
@@ -12402,8 +12419,91 @@ void IndoorRenderer::applyTerrainVertices(size_t faceIndex, std::vector<Textured
     }
 }
 
+void IndoorRenderer::updateDirectionalLightingResources(bool enabled)
+{
+    const bool wanted = enabled && !m_surfaceGlowOnly && bgfx::isValid(m_indoorBakedMaterialProgramHandle)
+        && m_pIndoorMapData != nullptr && m_pIndoorMapData->bakedLighting
+        && m_pAssetFileSystem != nullptr && !m_pIndoorMapData->bakedLighting->directionPath.empty();
+    if (wanted == m_directionalLightingRequested)
+    {
+        return;
+    }
+    m_directionalLightingRequested = wanted;
+    if (!wanted)
+    {
+        destroyDirectionalLightingResources();
+        return;
+    }
+
+    const IndoorBakedLighting &lighting = *m_pIndoorMapData->bakedLighting;
+    const auto bytes = m_pAssetFileSystem->readBinaryFile(lighting.directionPath);
+    std::string error;
+    const auto pages = bytes ? loadIndoorBakedDirection(*bytes, lighting, error) : std::nullopt;
+    if (!pages)
+    {
+        std::cerr << "Ignoring " << lighting.directionPath << ": "
+                  << (bytes ? error : "the file cannot be read") << '\n';
+        return;
+    }
+    const bgfx::Caps &caps = *bgfx::getCaps();
+    const bool oversized = std::any_of(pages->begin(), pages->end(), [&caps](const IndoorBakedLightingPage &page)
+    {
+        return page.width > caps.limits.maxTextureSize || page.height > caps.limits.maxTextureSize;
+    });
+    if (oversized || caps.limits.maxTextureSamplers <= IndoorDirectionalLightmapStage
+        || !bgfx::isTextureValid(0, false, 1, bgraTextureUploadFormat(), IndoorLightmapSamplerFlags))
+    {
+        std::cerr << "IndoorRenderer: directional lightmaps are unsupported, using RGBM lightmaps\n";
+        return;
+    }
+    m_indoorDirectionalProgramHandle =
+        loadProgram("vs_indoor_textured_baked", "fs_indoor_textured_baked_directional");
+    if (m_fog.enabled)
+    {
+        m_indoorDirectionalFogProgramHandle =
+            loadProgram("vs_indoor_textured_baked", "fs_indoor_textured_baked_directional_fog");
+    }
+    m_directionalLightmapSamplerHandle = bgfx::createUniform("s_texLightmapDirection", bgfx::UniformType::Sampler);
+    if (!bgfx::isValid(m_indoorDirectionalProgramHandle)
+        || (m_fog.enabled && !bgfx::isValid(m_indoorDirectionalFogProgramHandle))
+        || !bgfx::isValid(m_directionalLightmapSamplerHandle)
+        || !uploadIndoorLightmapPages(*pages, m_directionalLightmapTextureHandles))
+    {
+        std::cerr << "IndoorRenderer: directional lightmaps unavailable, using RGBM lightmaps\n";
+        destroyDirectionalLightingResources();
+    }
+}
+
+void IndoorRenderer::destroyDirectionalLightingResources(bool destroyHandles)
+{
+    if (destroyHandles)
+    {
+        for (bgfx::TextureHandle handle : m_directionalLightmapTextureHandles)
+        {
+            bgfx::destroy(handle);
+        }
+        for (bgfx::ProgramHandle handle : {m_indoorDirectionalProgramHandle, m_indoorDirectionalFogProgramHandle})
+        {
+            if (bgfx::isValid(handle))
+            {
+                bgfx::destroy(handle);
+            }
+        }
+        if (bgfx::isValid(m_directionalLightmapSamplerHandle))
+        {
+            bgfx::destroy(m_directionalLightmapSamplerHandle);
+        }
+    }
+    m_directionalLightmapTextureHandles.clear();
+    m_indoorDirectionalProgramHandle = BGFX_INVALID_HANDLE;
+    m_indoorDirectionalFogProgramHandle = BGFX_INVALID_HANDLE;
+    m_directionalLightmapSamplerHandle = BGFX_INVALID_HANDLE;
+}
+
 void IndoorRenderer::destroyBakedLightingResources()
 {
+    destroyDirectionalLightingResources();
+    m_directionalLightingRequested = false;
     for (std::vector<bgfx::TextureHandle> *pHandles : {&m_lightmapTextureHandles, &m_daylightmapTextureHandles})
     {
         for (bgfx::TextureHandle handle : *pHandles)

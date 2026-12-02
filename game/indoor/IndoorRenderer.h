@@ -517,6 +517,8 @@ private:
         std::span<const IndoorLightReachList> sourceReach = {}
     );
     void destroyBakedLightingResources();
+    void updateDirectionalLightingResources(bool enabled);
+    void destroyDirectionalLightingResources(bool destroyHandles = true);
     // Scene terrain: the material set, the terrain face mask, the smooth surface and the programs (a map without a
     // `terrain` block keeps none); false with an error for a broken terrain, which draws its faces textured instead.
     bool initializeTerrain(const Engine::AssetFileSystem &assets, const std::string &worldId,
@@ -1002,6 +1004,11 @@ private:
     bgfx::UniformHandle m_indoorBakedDaylightUniformHandle = BGFX_INVALID_HANDLE;
     std::array<float, 12> m_frameBakedDaylight = {};
     bool m_bakedLightingActive = false;
+    bool m_directionalLightingRequested = false;
+    bgfx::ProgramHandle m_indoorDirectionalProgramHandle = BGFX_INVALID_HANDLE;
+    bgfx::ProgramHandle m_indoorDirectionalFogProgramHandle = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle m_directionalLightmapSamplerHandle = BGFX_INVALID_HANDLE;
+    std::vector<bgfx::TextureHandle> m_directionalLightmapTextureHandles;
     // Translucent faces (IndoorMapData::translucentFaces): their programs (vertex-lit and baked) and the tint/opacity
     // uniform, created only for a map that has such faces.
     bgfx::ProgramHandle m_indoorTranslucentProgramHandle = BGFX_INVALID_HANDLE;

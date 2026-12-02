@@ -16,6 +16,7 @@ SAMPLER2D(s_texBakedSunDirect, 5);
 #define BAKED_LOCAL_LIGHT 0
 #endif
 #if BAKED_LOCAL_LIGHT
+#include "baked_light_direction.sh"
 // x: 1 while the map's lamp pages are bound; y, z: the camera distances between which the lamps fade out, as they
 // did while they were dynamic lights of the light grid. The pages have one level, so they are sampled as they come
 // (also behind the conditions below).
@@ -35,9 +36,7 @@ vec3 bakedLocalLight(vec2 uv, float cameraDistance)
 // xyz: toward the lamps; w: how much of their light comes from there (0: from all round).
 vec4 bakedLocalLightDirection(vec2 uv)
 {
-    vec4 direction = texture2DArray(s_texBakedLocal, vec3(uv, 1.0));
-    vec3 toward = direction.xyz * 2.0 - 1.0;
-    return vec4(toward * inversesqrt(max(dot(toward, toward), 0.0001)), direction.a);
+    return decodeBakedDirection(texture2DArray(s_texBakedLocal, vec3(uv, 1.0)));
 }
 #endif
 

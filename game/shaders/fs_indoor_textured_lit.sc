@@ -37,6 +37,11 @@ SAMPLER2D(s_texColor, 0);
 SAMPLER2D(s_texLightmap, 1);
 // A version 2 bake's daylight share of the same page (devdocs/INDOOR_BAKED_LIGHTING.md "Daylight pages").
 SAMPLER2D(s_texDaylightmap, 2);
+#if INDOOR_DIRECTIONAL
+#include "baked_light_direction.sh"
+// World-space direction and share in an unmipped UNORM texture.
+SAMPLER2D(s_texLightmapDirection, 3);
+#endif
 // [0].rgb: the bake's ambient level, w = 1 when s_texDaylightmap holds the page's daylight; [1].rgb, [2].rgb: the
 // scales of its ambient and sun shares this hour (1 at noon) on faces open to the sky (indoorBakedDaylightScale).
 uniform vec4 u_indoorBakedDaylight[3];
@@ -90,11 +95,18 @@ vec3 indoorVertexLight(vec4 color)
 // The static light: the room ambient plus the vertex bake of the static lights, or the face's lightmap (with its
 // daylight page: as baked, or by the hour on a face open to the sky, daylit 1). The helpers take the varyings from
 // main: Metal and HLSL see them only there.
+#if INDOOR_DIRECTIONAL
+vec3 indoorStaticLight(vec3 vertexLighting, vec2 lightmapUv, float daylit, out vec3 baseLight)
+#else
 vec3 indoorStaticLight(vec3 vertexLighting, vec2 lightmapUv, float daylit)
+#endif
 {
 #if INDOOR_BAKED
     vec4 baked = texture2D(s_texLightmap, lightmapUv);
     vec3 light = baked.rgb * (baked.a * 4.0);
+#if INDOOR_DIRECTIONAL
+    baseLight = light;
+#endif
     if (u_indoorBakedDaylight[0].w > 0.5)
     {
         vec4 day = texture2D(s_texDaylightmap, lightmapUv);
@@ -108,6 +120,14 @@ vec3 indoorStaticLight(vec3 vertexLighting, vec2 lightmapUv, float daylit)
     return u_indoorLightParams.yzw + vertexLighting * 2.0;
 #endif
 }
+
+#if INDOOR_DIRECTIONAL
+vec3 indoorStaticLight(vec3 vertexLighting, vec2 lightmapUv, float daylit)
+{
+    vec3 baseLight;
+    return indoorStaticLight(vertexLighting, lightmapUv, daylit, baseLight);
+}
+#endif
 
 // The daylight on a face of a sector open to the sky: the sky's ambient and the sun by the face's angle (its gain
 // steepens the response), at most 1 (as MM9's lightmaps clamp it).
@@ -193,9 +213,34 @@ vec3 surfaceIndoorColor(vec3 displayColor, SurfacePoint material, vec3 faceNorma
     vec3 view = toCamera / max(distance, 0.001);
     vec3 albedo = pow(max(displayColor, vec3_splat(0.0)), vec3_splat(2.2));
     vec3 f0 = mix(vec3_splat(0.04), albedo, material.metal);
+#if INDOOR_DIRECTIONAL
+    vec3 baked;
+    vec3 room = indoorStaticLight(vertexLighting, lightmapUv, faceInfo.z, baked);
+    vec3 lighting = room;
+    vec3 specular = vec3_splat(0.0);
+    vec4 directed = decodeBakedDirection(texture2D(s_texLightmapDirection, lightmapUv));
+    if (directed.w > 0.0)
+    {
+        // RGBM already holds the flat-face response. Only the share arriving from this direction changes.
+        float response = clamp(surfaceRelight(material.normal, faceNormal, directed.xyz), 0.35, 1.65);
+        lighting += baked * (directed.w * (response - 1.0));
+        vec3 halfDirection = view + directed.xyz;
+        if (dot(halfDirection, halfDirection) > 0.000001)
+        {
+            // Soften the indoor peak from nearby lamps without changing its hue.
+            vec3 highlight = baked * (directed.w
+                * surfaceSpecular(material.normal, view, directed.xyz, max(material.roughness, 0.42), f0));
+            float peak = max(highlight.r, max(highlight.g, highlight.b));
+            float limit = 0.018 / max(1.0, SURFACE_PI * u_surfaceMaterial.z);
+            specular = highlight * min(1.0, limit / max(peak, 0.00001));
+        }
+    }
+    lighting *= material.occlusion;
+#else
     vec3 room = indoorStaticLight(vertexLighting, lightmapUv, faceInfo.z) + indoorDaylight(material.normal, faceInfo.z);
     vec3 lighting = room * material.occlusion;
     vec3 specular = vec3_splat(0.0);
+#endif
     if (u_indoorFaceGrid.x > 0.5)
     {
         vec3 diffuse;
