@@ -1,3 +1,5 @@
+**Русский** | [English](doll.en.md)
+
 # Кукла: голова персонажа на теле донора
 
 Справочник к [ТЗ](README.md), этап E. Метод автора OpenYAMM (`upstream-reference/mm9_pc_dolls-README.md`,
