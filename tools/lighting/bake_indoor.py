@@ -16,6 +16,7 @@ Lighting units are the indoor renderer's (the multiplier on the texture colour):
 exactly the runtime's static light, `1.35 * alpha * colour * (1 - d^2/r^2)^2`, times the surface's cosine and its
 soft-shadow visibility. Cycles adds the bounce of that light off the surfaces' mean texture colours. The sector
 ambient is added as a floor. `--recompose` rebuilds the file from the saved passes with new scales (no Cycles).
+Continuous charts default to guided OIDN denoising; set `"denoise": false` to keep the original passes.
 """
 import argparse
 import hashlib
@@ -38,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_geometry import (dilation_sources, fnv, indoor_chart_groups,  # noqa: E402
                            newell_normal, pack_lightmap_charts, plane_chart_basis, rgbm, rle_bgra)
 from bake_assets import bake_texture_paths, dependency_name, liquid_face_colours  # noqa: E402
+from bake_denoise import ChartDenoiser  # noqa: E402
 
 MAGIC = b'OYILIT1\0'
 VERSION = 1
@@ -62,6 +64,9 @@ def load_profile(path, samples):
                 'ambient_colour': [1.0, 1.0, 1.0], 'shadowless_faces': [], 'continuous_charts': False}
     profile = dict(defaults, **profile)
     profile.setdefault('sky_bounce_scale', profile['bounce_scale'])
+    profile.setdefault('denoise', profile['continuous_charts'])
+    if not isinstance(profile['denoise'], bool):
+        raise ValueError('denoise must be true or false')
     for emitter in profile['emitters']:
         if not emitter.get('textures') or len(emitter.get('colour', [])) != 3:
             raise ValueError('An emitter needs textures and an RGB colour')
@@ -490,7 +495,7 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
         obj.select_set(True)
         bpy.context.view_layer.objects.active = obj
         bake = blender_scene.render.bake
-        bake.margin = 0 if profile['continuous_charts'] else profile['padding']
+        bake.margin = 0 if profile['continuous_charts'] or profile['denoise'] else profile['padding']
         bake.margin_type = 'EXTEND'
 
         def bake_pixels(kind):
@@ -500,6 +505,12 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
             target.pixels.foreach_get(pixels)
             return pixels.reshape(height, width, 4)
 
+        if profile['denoise']:
+            # Page objects have identity transforms, so their object normals are in BLV world axes.
+            bake.normal_space = 'OBJECT'
+            np.save(out / f'page_{page}_normal.npy', bake_pixels('NORMAL'))
+            bake.use_pass_direct, bake.use_pass_indirect, bake.use_pass_color = False, False, True
+            np.save(out / f'page_{page}_albedo.npy', bake_pixels('DIFFUSE'))
         bake.use_pass_color = False
         for term in TERMS + (SKY_TERMS if emissive else []):
             # The lamps' passes, then the emitters' (sky light): each with the other's sources off.
@@ -518,6 +529,23 @@ def bake_passes(scene, charts, dimensions, profile, texture_paths, out, lights, 
                   float(pixels[:, :, :3].max()), flush=True)
         bpy.data.images.remove(target)
     return passes
+
+
+def denoise_passes(charts, dimensions, passes, out):
+    """Filter scalar light contributions before dilating the atlas."""
+    with ChartDenoiser(bpy.app.binary_path, bpy.context.scene.render.threads) as denoiser:
+        for page in range(len(dimensions)):
+            albedo = np.load(out / f'page_{page}_albedo.npy', mmap_mode='r')
+            normal = np.load(out / f'page_{page}_normal.npy', mmap_mode='r')
+            direct = passes[(page, 'direct')]
+            rgb = [pixels[:, :, :3] for (number, _), pixels in passes.items() if number == page]
+            for chart in charts:
+                if chart['page'] != page:
+                    continue
+                x, y, w, h = chart['rect']
+                rect = np.s_[y:y + h, x:x + w]
+                denoiser.filter_chart([pixels[rect] for pixels in rgb], albedo[rect][:, :, :3],
+                                      normal[rect][:, :, :3], direct[rect][:, :, 3] > 0)
 
 
 def drawn_caps(colours, masks, profile):
@@ -627,7 +655,7 @@ def compose(scene, charts, dimensions, profile, passes, colour_of):
         # (and a `rendered_limit` ceiling lower on bright textures).
         lighting = np.minimum(scale * raw, caps[page])
         lighting[ids[page] < 0] = 0
-        if profile['continuous_charts']:
+        if profile['continuous_charts'] or profile['denoise']:
             sources = dilation_sources(coverage, ids[page], profile['padding'])
             lighting = lighting.reshape(-1, 3)[sources]
         # Translucent glass at least as bright as the profile's `glass` level for its texture (MM9's preprocessor
@@ -795,6 +823,9 @@ def main():
               'producer_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'geometry_helper_sha256': hashlib.sha256(
                   Path(__file__).with_name('bake_geometry.py').read_bytes()).hexdigest()}
+    if profile['denoise']:
+        recipe['denoise_helper_sha256'] = hashlib.sha256(Path(__file__).with_name('bake_denoise.py').read_bytes()).hexdigest()
+
     # Every drawn face's texture (its mean colour is what light bounces off).
     texture_paths, _ = bake_texture_paths(assets, scene['world'], extra_sources)
     liquid_colours, liquids_path = liquid_face_colours(assets, scene['world'])
@@ -816,7 +847,7 @@ def main():
             raise ValueError('Missing authoritative bake material: ' + texture)
         dependency(texture_paths[texture])
     # Saved passes with chart processing must match all tracing inputs.
-    traced = profile['continuous_charts'] or receipt.exists()
+    traced = profile['continuous_charts'] or profile['denoise'] or receipt.exists()
     if traced:
         compose_keys = {'direct_scale', 'bounce_scale', 'ambient_scale', 'ambient_colour',
                         'blur_radius', 'sky_scale', 'sky_bounce_scale', 'max_lighting', 'rendered_limit'}
@@ -825,11 +856,14 @@ def main():
                  'inputs': deps, 'extra_lights': extra_lights,
                  'backend': bpy.app.version_string, 'producer': recipe['producer_sha256'],
                  'geometry_helper': recipe['geometry_helper_sha256']}
+        if profile['denoise']:
+            trace['denoise_helper'] = recipe['denoise_helper_sha256']
         signature = hashlib.sha256(json.dumps(trace, sort_keys=True).encode()).hexdigest()
         if args.recompose and (not receipt.exists() or json.loads(receipt.read_text())['sha256'] != signature):
             raise ValueError('Trace inputs changed; bake again without --recompose')
     (out / recipe_name.name).write_text(json.dumps(recipe, sort_keys=True, indent=2) + '\n')
     deps[str(recipe_name)] = fnv((out / recipe_name.name).read_bytes())
+    denoise_seconds = 0.0
     bpy.context.scene.render.threads_mode = 'FIXED'
     bpy.context.scene.render.threads = int(os.environ.get('SAFE_HEAVY_JOBS', '4'))
     if args.layout_only:
@@ -855,6 +889,11 @@ def main():
                                  scene['lights'] + extra_lights, emitters)
             if traced:
                 receipt.write_text(json.dumps({'sha256': signature}) + '\n')
+        if profile['denoise']:
+            filter_start = time.monotonic()
+            denoise_passes(charts, dimensions, passes, out)
+            denoise_seconds = time.monotonic() - filter_start
+            print('DENOISED', round(denoise_seconds, 1), 's', flush=True)
         bake_seconds = time.monotonic() - start
         display = {}
 
@@ -875,7 +914,7 @@ def main():
               'translucent_faces': sum(1 for f in scene['faces'] if 'translucency' in f),
               'lights': len(scene['lights']), 'extra_lights': len(extra_lights), 'pages': dimensions, 'texels': texels,
               'compressed_bytes': compressed, 'output_bytes': output.stat().st_size,
-              'bake_seconds': round(bake_seconds, 1),
+              'bake_seconds': round(bake_seconds, 1), 'denoise_seconds': round(denoise_seconds, 1),
               'recomposed': args.recompose,
               'rendered': rendered,
               'sector_ambient': sector_ambient, 'dependencies': deps,
