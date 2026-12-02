@@ -1647,33 +1647,88 @@ void NewGameScreen::drawPortraitPicker()
             worlds.push_back({pMap->worldId, Engine::localize(pCard->cardShortTitle)});
         }
     }
-    float worldX = X + 676;
-    sheetText(sheetRect(X + 620, Y + 38, 50, 34), upperCase(Engine::tr("World")), "menu_lucida", 11, CaptionText);
+    // The caption shares the title's row with the sex filters; the worlds and Add Portrait... get the row below it, so
+    // that neither runs into Close however many worlds offer portraits.
+    sheetText(sheetRect(X + 620, Y + 38, W - 620 - 168, 34),
+              upperCase(Engine::tr("The portrait sets the race · the voice shown is its own")), "menu_lucida", 11,
+              CaptionText);
+    constexpr float FilterRowY = Y + 82;
+    float worldsRight = X + W - 44;
+
+#if !defined(__ANDROID__) && !defined(OPENYAMM_IOS)
+    // A portrait package from a folder (game/party/CustomPortraits.h); the system dialog answers asynchronously.
+    if (!m_customPortraitsFolder.empty())
+    {
+        const std::string label = Engine::tr("Add Portrait...");
+        // labelButtonWidth measures screen pixels; the sheet rect takes mockup pixels.
+        const float width = labelButtonWidth(label, 170 * u) / u;
+        worldsRight -= width + 24;
+
+        if (button("portrait-import", sheetRect(X + W - 44 - width, FilterRowY, width, 34), label, "button_small",
+                   m_portraitFolderPick == nullptr && !modalOpen()))
+        {
+            requestPortraitImport();
+        }
+    }
+#endif
+
+    struct WorldButton
+    {
+        const PortraitWorld *pWorld = nullptr;
+        float textWidth = 0;
+    };
+    std::vector<WorldButton> worldButtons;
 
     for (const PortraitWorld &world : worlds)
     {
-        const std::string &worldId = world.worldId;
-        bool offered = worldId.empty();
+        bool offered = world.worldId.empty();
 
         for (size_t index = 0; index < candidateCount() && !offered; ++index)
         {
             const CharacterDollEntry *pEntry =
                 m_pGameData->characterDollTable().getCharacter(candidateAt(index).characterDataId);
-            offered = pEntry != nullptr && pEntry->worldId == worldId;
+            offered = pEntry != nullptr && pEntry->worldId == world.worldId;
         }
 
-        if (!offered)
+        if (offered)
         {
-            continue;
+            // Fondamento at the button's 13.87 logical size.
+            const float textWidth = measureTextWidth("fondamento", world.label,
+                                                     designScale() * 13.8667f / std::max(1, fontHeight("fondamento")));
+            worldButtons.push_back({&world, textWidth / sheetPx(1)});
         }
+    }
 
-        // The button fits its label: Fondamento at the button's 13.87 logical size, plus its padding.
-        const float textWidth = measureTextWidth("fondamento", world.label,
-                                                 designScale() * 13.8667f / std::max(1, fontHeight("fondamento")));
-        const float width = std::max(104.0f, textWidth / sheetPx(1) + 30);
-        const Rect rect = sheetRect(worldX, Y + 38, width, 34);
+    // A button fits its label plus its padding; a row too long for its place takes narrower padding and gaps.
+    const float worldsLeft = X + 110;
+    float padding = 30;
+    float gap = 8;
+    float minimumWidth = 104;
+    float rowWidth = 0;
 
-        if (button("world-" + (worldId.empty() ? std::string("all") : worldId), rect, world.label, "button_small"))
+    for (const WorldButton &entry : worldButtons)
+    {
+        rowWidth += std::max(minimumWidth, entry.textWidth + padding) + gap;
+    }
+
+    if (rowWidth - gap > worldsRight - worldsLeft)
+    {
+        padding = 16;
+        gap = 4;
+        minimumWidth = 0;
+    }
+
+    sheetText(sheetRect(X + 44, FilterRowY, 60, 34), upperCase(Engine::tr("World")), "menu_lucida", 11, CaptionText);
+    float worldX = worldsLeft;
+
+    for (const WorldButton &entry : worldButtons)
+    {
+        const std::string &worldId = entry.pWorld->worldId;
+        const float width = std::max(minimumWidth, entry.textWidth + padding);
+        const Rect rect = sheetRect(worldX, FilterRowY, width, 34);
+
+        if (button("world-" + (worldId.empty() ? std::string("all") : worldId), rect, entry.pWorld->label,
+                   "button_small"))
         {
             m_portraitWorldFilter = worldId;
             m_popupScroll = 0;
@@ -1684,30 +1739,10 @@ void NewGameScreen::drawPortraitPicker()
             outline(rect, Gold);
         }
 
-        worldX += width + 8;
+        worldX += width + gap;
     }
 
-    sheetText(sheetRect(X + 44, Y + 74, 760, 16),
-              upperCase(Engine::tr("The portrait sets the race · the voice shown is its own")), "menu_lucida", 11,
-              CaptionText);
-
-#if !defined(__ANDROID__) && !defined(OPENYAMM_IOS)
-    // A portrait package from a folder (game/party/CustomPortraits.h); the system dialog answers asynchronously.
-    if (!m_customPortraitsFolder.empty())
-    {
-        const std::string label = Engine::tr("Add Portrait...");
-        // labelButtonWidth measures screen pixels; the sheet rect takes mockup pixels.
-        const float width = labelButtonWidth(label, 170 * u) / u;
-
-        if (button("portrait-import", sheetRect(X + W - 44 - width, Y + 64, width, 26), label, "button_small",
-                   m_portraitFolderPick == nullptr && !modalOpen()))
-        {
-            requestPortraitImport();
-        }
-    }
-#endif
-
-    const Rect viewport = sheetRect(X + 44, Y + 92, W - 88, H - 126);
+    const Rect viewport = sheetRect(X + 44, Y + 128, W - 88, H - 162);
     scrollViewport(viewport, m_popupContentHeight, m_popupScroll, 60);
     setDesignClip(viewport);
     const float top = viewport.y - m_popupScroll * designScale();
