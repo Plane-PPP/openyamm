@@ -28,6 +28,13 @@ class BakedDirectionTests(unittest.TestCase):
         self.assertEqual(encode_moment(np.array([[[2., 0, 0], [0, 0, 1e-5]]])),
                          bytes((128, 128, 255, 255, 128, 128, 128, 0)))
 
+    def test_share_scale_changes_only_alpha_until_it_reaches_zero(self):
+        moments = np.array([[[.25, 0, 0], [0, -2, 0], [0, 0, 0]]], dtype=np.float32)
+        for scale, shares in ((1.0, (64, 255)), (1.5, (96, 255)), (.5, (32, 128))):
+            self.assertEqual(encode_moment(moments, scale),
+                             bytes((128, 128, 255, shares[0], 128, 0, 128, shares[1], 128, 128, 128, 0)))
+        self.assertEqual(encode_moment(moments, 0.0), bytes((128, 128, 128, 0)) * 3)
+
     def test_direction_dependencies_include_the_exact_bake(self):
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)

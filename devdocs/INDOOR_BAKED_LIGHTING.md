@@ -242,6 +242,12 @@ toward each light by its visible direct luminance after exposure and clipping, t
 of the base luminance and the sum of the selected luminances. Ambient and bounce reduce the moment's weight and
 opposing directions cancel. Movers, emitters, translucent and registered liquid charts receive neutral moments.
 
+The bake profile records `direction_share_scale` (finite, nonnegative, default 1.0). It multiplies the direction
+share before quantization, bounded at 1. A value of 0 stores neutral moments. This adjusts how much of the baked
+light uses the normal response and highlight, which can be useful when the ambient floor and bounce leave very
+little directed light. `--recompose` retunes it from the saved passes. RGBM, actor ambient and the unit direction
+of each nonzero share stay the same.
+
 Install `<map>.lightdir` beside the `.lighting` and `.bake.json` from the same run. The `.lighting` remains
 version 1 for Cycles, or version 2 for a bake with separate daylight. Older builds use those pages as usual.
 

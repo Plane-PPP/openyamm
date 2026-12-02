@@ -21,10 +21,12 @@ def encode_direction(toward, share, lit):
     return direction.tobytes()
 
 
-def encode_moment(moment):
+def encode_moment(moment, share_scale=1.0):
     """The length of the traced direct-light moment is the share arriving from its direction."""
     length = np.linalg.norm(moment, axis=-1)
     share = np.minimum(length, 1)
+    if share_scale != 1.0:
+        share = np.minimum(share.astype(np.float64) * share_scale, 1)
     toward = np.divide(moment, length[..., None], out=np.zeros_like(moment), where=length[..., None] > 0)
     return encode_direction(toward, share, np.rint(share * 255) > 0)
 

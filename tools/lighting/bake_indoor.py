@@ -63,12 +63,17 @@ def load_profile(path, samples):
     defaults = {'units_per_texel': 16, 'page_size': 2048, 'padding': 2, 'samples': 128, 'bounces': 3,
                 'light_size': 24, 'direct_scale': 1.0, 'bounce_scale': 1.0, 'ambient_scale': 0.5, 'blur_radius': 2,
                 'emitters': [], 'sky_scale': 1.0, 'outward_distance': 4096, 'glass': [], 'max_lighting': 4.0,
-                'ambient_colour': [1.0, 1.0, 1.0], 'shadowless_faces': [], 'continuous_charts': False}
+                'ambient_colour': [1.0, 1.0, 1.0], 'shadowless_faces': [], 'continuous_charts': False,
+                'direction_share_scale': 1.0}
     profile = dict(defaults, **profile)
     profile.setdefault('sky_bounce_scale', profile['bounce_scale'])
     profile.setdefault('denoise', profile['continuous_charts'])
     if not isinstance(profile['denoise'], bool):
         raise ValueError('denoise must be true or false')
+    share_scale = profile['direction_share_scale']
+    if type(share_scale) not in (int, float) or not 0 <= share_scale <= sys.float_info.max:
+        raise ValueError('direction_share_scale must be a finite nonnegative number')
+    profile['direction_share_scale'] = float(share_scale)
     for emitter in profile['emitters']:
         if not emitter.get('textures') or len(emitter.get('colour', [])) != 3:
             raise ValueError('An emitter needs textures and an RGB colour')
@@ -766,7 +771,7 @@ def compose(scene, charts, dimensions, profile, passes, colour_of, directional=N
             if directional:
                 vectors = vectors.reshape(-1, 3)[sources]
         if directional:
-            directions.append(rle_bgra(encode_moment(vectors)))
+            directions.append(rle_bgra(encode_moment(vectors, profile['direction_share_scale'])))
         # Translucent glass at least as bright as the profile's `glass` level for its texture (MM9's preprocessor
         # lights a translucent surface from both sides, unshadowed; the bake gives a pane only its front's light).
         for index, chart in enumerate(charts):
@@ -976,7 +981,8 @@ def main():
     traced = directional or profile['continuous_charts'] or profile['denoise'] or receipt.exists()
     if traced:
         compose_keys = {'direct_scale', 'bounce_scale', 'ambient_scale', 'ambient_colour',
-                        'blur_radius', 'sky_scale', 'sky_bounce_scale', 'max_lighting', 'rendered_limit'}
+                        'blur_radius', 'sky_scale', 'sky_bounce_scale', 'max_lighting', 'rendered_limit',
+                        'direction_share_scale'}
         trace = {'profile': {key: value for key, value in profile.items() if key not in compose_keys},
                  'scene': hashlib.sha256(scene_path.read_bytes()).hexdigest(),
                  'inputs': {**deps, **direction_deps}, 'sources': selectors, 'extra_lights': extra_lights,
