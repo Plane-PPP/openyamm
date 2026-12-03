@@ -1,3 +1,4 @@
+import json
 import struct
 import tempfile
 import unittest
@@ -64,8 +65,14 @@ class BakedDirectionTests(unittest.TestCase):
             self.assertEqual(HEADER.unpack_from(direction.read_bytes()),
                              (MAGIC, 1, HEADER.size, sources[asset_name(native)], len(data), fnv(data), 1))
             self.assertEqual(dict(lightdir_dependencies(direction)), {**sources, asset_name(lighting): fnv(data)})
-            with patch.object(stale_bakes, 'CACHE', assets / 'audit/cache.json'):
+            cache_path = assets / 'audit/cache.json'
+            scan_time = lighting.stat().st_ctime_ns
+            with (
+                patch.object(stale_bakes, 'CACHE', cache_path),
+                patch.object(stale_bakes, 'time_ns', return_value=scan_time),
+            ):
                 self.assertEqual(stale_bakes.stale_bakes(assets), {})
+                self.assertNotIn(str(lighting.resolve()), json.loads(cache_path.read_text()))
                 # Change the bake without changing its size or any dependency record.
                 changed = bytearray(data)
                 changed[-1] ^= 1

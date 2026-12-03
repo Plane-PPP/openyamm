@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from time import time_ns
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'tools' / 'lighting'))
 from bake_assets import dependency_file  # noqa: E402
 
 NOTE = 'STALE_LIGHTING_BAKES.txt'
-# Source hashes by size and modification time, so only changed sources are hashed again (FNV-1a in Python is slow).
+# Source hashes by size and file timestamps (FNV-1a in Python is slow).
 CACHE = ROOT / 'output' / 'stale_bakes_hash_cache.json'
 HEADER = ('# Lighting bakes (outdoor and indoor) older than a file they were baked from (noted by\n'
           '# tools/lighting/stale_bakes.py). Re-bake each map, then run tools/lighting/stale_bakes.py.\n')
@@ -38,14 +39,17 @@ def source_hash(source, cache):
         return None
     status = source.stat()
     key = str(source.resolve())
-    stamp = [status.st_size, status.st_mtime_ns]
-    if key not in cache or cache[key][:2] != stamp:
+    stamp = [status.st_size, status.st_mtime_ns, status.st_ctime_ns]
+    if key not in cache or cache[key][:-1] != stamp:
         cache[key] = stamp + [fnv1a64(source.read_bytes())]
-    return cache[key][2]
+    return cache[key][-1]
 
 
 def stale_bakes(assets):
     """{lighting path relative to assets: [changed or missing sources]} for every stale bake, outdoor or indoor."""
+    # A same-size rewrite can share the previous file's timestamp tick. Use fresh hashes across audit runs
+    # until both file times are at least a second older than the scan.
+    cache_cutoff = time_ns() - 1_000_000_000
     try:
         cache = json.loads(CACHE.read_text())
     except (OSError, ValueError):
@@ -76,7 +80,10 @@ def stale_bakes(assets):
         if changed:
             stale[str(direction.relative_to(assets))] = changed
     CACHE.parent.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(cache))
+    CACHE.write_text(json.dumps({
+        path: entry for path, entry in cache.items()
+        if len(entry) == 4 and max(entry[1], entry[2]) < cache_cutoff
+    }))
     return stale
 
 
