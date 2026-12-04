@@ -6923,6 +6923,8 @@ bool decodeSection(std::span<const uint8_t> bytes, T &value)
 {
     const std::vector<uint8_t> copy(bytes.begin(), bytes.end());
     BinaryReader reader(copy);
+    // Sections are exchanged between matching Minotaur writers without a save header.
+    reader.setModCombatLevel(true);
 
     try
     {

@@ -52,6 +52,26 @@ InventoryItem itemOf(uint32_t objectDescriptionId)
 }
 }
 
+TEST_CASE("co-op net: an outdoor actor record carries the Minotaur effective level")
+{
+    OutdoorWorldRuntime::MapActorState spawned;
+    spawned.monsterId = 181;
+    spawned.spawnedAtRuntime = true;
+    spawned.currentHp = 1;
+    spawned.maxHp = 20;
+    spawned.effectiveLevel = 12;
+    spawned.preciseX = 3856.0f;
+
+    OutdoorWorldRuntime::MapActorState decoded;
+    REQUIRE(SaveSections::decode(SaveSections::encode(spawned), decoded));
+    CHECK(decoded.monsterId == spawned.monsterId);
+    CHECK(decoded.spawnedAtRuntime);
+    CHECK(decoded.currentHp == spawned.currentHp);
+    CHECK(decoded.maxHp == spawned.maxHp);
+    CHECK(decoded.effectiveLevel == spawned.effectiveLevel);
+    CHECK(decoded.preciseX == spawned.preciseX);
+}
+
 TEST_CASE("co-op net: a message reads back field by field, and a short one fails as a whole")
 {
     Engine::ByteWriter writer;
