@@ -1,3 +1,12 @@
+# OpenYAMM 3.10 integration (2026-12-04)
+
+Integrated the official v3.10 tag, including the 3.9 indoor ambient floor and Xeen voices, reworked MM6–MM8
+creatures, Hesper's lightning, Xeen door fixes, and co-op guest arrival and followers. Minotaur retains
+the `OYMINO1/v207` writer, Roguelike, and Medusa's script recruitment and portrait imports.
+Co-op guests receive newly spawned outdoor actors with their Minotaur combat level. The lighting audit
+now rehashes recently rewritten bake dependencies.
+[Integration record](docs/research/openyamm-3.10-integration.md)
+
 # OpenYAMM 3.8 integration (2026-12-02)
 
 Integrated the official v3.8 tag (with 3.7): Xeen's sixth pin archive fixes, the remade Xeen monsters, Hesper's baked

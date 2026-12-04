@@ -1,3 +1,13 @@
+# OpenYAMM 3.10 local integration (2026-12-04)
+
+The port integrates OpenYAMM `3dc0fbe80f6b41d787cfdac1cc8ff7c078355021` on Minotaur 3.8.
+The Windows workflow names the 3.10 package and validates the existing #57 update baseline.
+Linux built the game and both test targets after the co-op actor record fix
+`5c2c3e9f17129276caaeb60c630fc5ae139c014e`. All 20 test groups, 28 workflow scenarios, 10 changed upstream
+scenarios and the 94-map Roguelike pool passed. The writer emits `OYMINO1/v207`. The Windows build and
+installation checks are pending.
+[Linux preflight and integration record](docs/research/openyamm-3.10-integration.md)
+
 # OpenYAMM 3.8 integration and Windows test ZIP (2026-12-02)
 
 Windows run [#59](https://github.com/Plane-PPP/openyamm/actions/runs/46895862428), attempt 1, built source

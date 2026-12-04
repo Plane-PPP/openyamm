@@ -2,6 +2,13 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.10 — port (2026-12-04)
+
+Target `v3.10`, `3dc0fbe80f6b41d787cfdac1cc8ff7c078355021`. The `OYMINO1/v207` writer uses schema 206
+and the co-op protocol is 25. The port includes guest arrival and follower fixes, Xeen voices and Hesper lightning.
+The Windows workflow is prepared. Independent review and Windows verification are pending.
+[3.10 integration record](research/openyamm-3.10-integration.md)
+
 ## OpenYAMM 3.8 — port (2026-12-02)
 
 Target `v3.8`, `107ecc4f320648811de436eb9d086b4e9c166533` (it includes 3.7). The Windows patch builds over #57.
