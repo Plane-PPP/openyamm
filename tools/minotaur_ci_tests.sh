@@ -15,7 +15,7 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 upstream35 upstream36 upstream38 indoor-bake native-ui
+            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 indoor-bake native-ui
             maw24)
 fi
 
@@ -110,6 +110,14 @@ for group in "${groups[@]}"; do
             # Test files upstream added or changed in 3.7-3.8 outside the groups above.
             run upstream-38-unit-tests "$unit" \
                 --source-file='*ItemSetNameTests.cpp,*LightGridTests.cpp,*OutdoorLightingDataTests.cpp,*OutdoorLightingRuntimeTests.cpp' ;;
+        upstream39)
+            # The scene and overlay ambient floor, and its use by indoor runtime lighting.
+            run upstream-39-unit-tests "$unit" \
+                --source-file='*IndoorLightingRuntimeTests.cpp,*IndoorModelLightingTests.cpp' ;;
+        upstream310)
+            # Weather rules for a map's lightning and strikes triggered by Lua or console.
+            run upstream-310-unit-tests "$unit" \
+                --test-case="a map's weather entry tints its lightning*,a scripted lightning strike*" ;;
         indoor-bake)
             # The indoor bake series (continuous charts, chart denoising, .lightdir, directional_lightmaps).
             run indoor-bake-tests "$unit" --source-file='*IndoorBakedLightingTests.cpp' ;;
