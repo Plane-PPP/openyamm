@@ -1,0 +1,200 @@
+name: Publish verified Minotaur 3.8
+
+# Preserve Windows update #59, installed over #57 on 2026-12-04. The CI artifact expires 2026-12-09 15:16 UTC.
+# The ZIP fits in a single release asset.
+on:
+  push:
+    branches: [integration/minotaur-v3.10-20261204]
+    paths: [.github/workflows/minotaur-release-3.8.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-minotaur-3.8
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Plane-PPP/openyamm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the CI artifact and publish its unchanged ZIP
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import subprocess
+          import time
+          import zipfile
+
+          repo = 'Plane-PPP/openyamm'
+          run_id = 46895862428
+          source_branch = 'integration/minotaur-v3.8-20261202'
+          source = '4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa'
+          tag = 'minotaur-3.8-4d8e1fb9dec9-59-1'
+          base = 'minotaur-3.6-d24d7fc60ce6-57-1'
+          package_id = 15624090568
+          size = 1475854208
+          sha = '5079df16559b86c0b21088efeb98900fdbfd945818151e1d87c6ac740f02ea65'
+          filename = f'Minotaur-Update-{tag}.zip'
+
+          def gh(*args):
+              subprocess.run(['gh', *args], check=True)
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}']))
+
+          def download(artifact_id, path):
+              with path.open('wb') as stream:
+                  subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{artifact_id}/zip'],
+                                 stdout=stream, check=True)
+
+          def sha256(path):
+              with path.open('rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+          def gib(n):
+              return f'{n / 2**30:.2f}'.replace('.', ',') + ' ГиБ'
+
+          def find_release():
+              return next((release for release in api('releases?per_page=100') if release['tag_name'] == tag), None)
+
+          def notes_text(report):
+              size_text = format(size, ',').replace(',', ' ')
+              docs = f'https://github.com/{repo}/blob/{source}/docs/research/openyamm-3.8-integration.md'
+              return f"""## Minotaur Rebalance на OpenYAMM 3.8
+
+          Windows ZIP-патч из CI-сборки #59 для установленного Minotaur Rebalance. Сборка включает изменения OpenYAMM
+          3.7 и 3.8, исправление строк декораций, обновлённый экран выбора портрета и запечённое освещение подземелий.
+          Направленные карты освещения (`[video] directional_lightmaps`) по умолчанию выключены.
+
+          Установите обновление поверх сборки #57 `{base}`. Версия после установки — `{tag}`.
+          Пакет собран из `{source}` на базе [OpenYAMM v3.8](https://github.com/pjasicek/openyamm/releases/tag/v3.8)
+          (`107ecc4f320648811de436eb9d086b4e9c166533`).
+
+          В ZIP входят {report['changed_packs']} изменённых пакетов ({gib(report['changed_pack_bytes'])}).
+          Ещё {report['reused_packs']} пакетов ({gib(report['reused_pack_bytes'])}) используются из установленной игры.
+          Размер ZIP — {size_text} байт ({gib(size)}).
+
+          ### Перед распаковкой
+
+          Скачайте `{filename}` и сверьте SHA-256 со строкой внизу или с `SHA256SUMS.txt`.
+          В Windows для проверки можно выполнить `certutil -hashfile {filename} SHA256`.
+          Если рядом остался файл `.aria2`, `.part` или `.crdownload`, дождитесь окончания скачивания.
+
+          ### Установка
+
+          1. Закройте игру и отдельно скопируйте `saves` и `settings.ini`.
+          2. Распакуйте ZIP в папку игры и запустите `Apply-MinotaurUpdate.cmd` из папки обновления.
+          3. Запустите `OpenYAMM.exe`, загрузите прежнее сохранение и проверьте запись и загрузку нового слота.
+
+          Установщик сохраняет копию сейвов и настроек в `backups/minotaur/` и оставляет прежнюю программу и ресурсы
+          для отката. При откате используйте копию сохранений, сделанную до обновления.
+
+          Все пять задач Windows CI прошли, включая тесты установщика в PowerShell 5.1 и 28 сценариев пакета.
+          4 декабря 2026 года автор установил #59 поверх #57 на Windows 11 и проверил выбор портрета и кнопку OK.
+          [Запуск CI](https://github.com/{repo}/actions/runs/{run_id}) · [Отчёт об интеграции 3.8]({docs})
+
+          SHA-256 ZIP — `{sha}`.
+          """
+
+          def verify_zip_asset(release):
+              zip_asset = next(asset for asset in release['assets'] if asset['name'] == filename)
+              assert zip_asset['state'] == 'uploaded' and zip_asset['size'] == size
+              assert zip_asset['digest'] == 'sha256:' + sha, 'Release ZIP checksum mismatch'
+
+          def publish():
+              tag_ref = f'refs/tags/{tag}'
+              for ref in api(f'git/matching-refs/tags/{tag}'):
+                  if ref['ref'] == tag_ref:
+                      assert ref['object']['sha'] == source, f'{tag}: tag points to another source'
+              existing = find_release()
+              if existing is not None:
+                  assert existing['target_commitish'] == source, f'{tag}: release points to another source'
+                  if not existing['draft']:
+                      assert api(f'git/ref/tags/{tag}')['object']['sha'] == source
+                      verify_zip_asset(existing)
+                      print(f'{tag}: already published at {existing["html_url"]}', flush=True)
+                      return
+
+              run = api(f'actions/runs/{run_id}')
+              assert run['status'] == 'completed' and run['conclusion'] == 'success', 'Build did not succeed'
+              assert run['head_sha'] == source and run['head_branch'] == source_branch
+              assert run['path'] == '.github/workflows/minotaur-windows.yml'
+              artifacts = api(f'actions/runs/{run_id}/artifacts?per_page=100')['artifacts']
+              package = next(artifact for artifact in artifacts if artifact['id'] == package_id)
+              metadata = next(artifact for artifact in artifacts
+                              if artifact['name'] == f'minotaur-update-metadata-{source}')
+              assert not package['expired'] and not metadata['expired'], 'A CI artifact expired'
+              assert package['name'] == filename and package['size_in_bytes'] == size
+              assert package['digest'] == 'sha256:' + sha
+
+              work = pathlib.Path('work-59')
+              out = pathlib.Path('release-assets-59')
+              work.mkdir()
+              out.mkdir()
+              metadata_path = work / 'metadata.zip'
+              download(metadata['id'], metadata_path)
+              with zipfile.ZipFile(metadata_path) as archive:
+                  report_bytes = archive.read(f'Minotaur-Update-{tag}.json')
+                  baseline_bytes = archive.read('minotaur-baseline.json')
+              report = json.loads(report_bytes)
+              baseline = json.loads(baseline_bytes)
+              assert report['source_sha'] == source and report['base'] == base and report['target'] == tag
+              assert report['archive_sha256'] == sha and report['archive_bytes'] == size
+              assert baseline['source_sha'] == source and baseline['version'] == tag
+
+              package_path = out / filename
+              download(package_id, package_path)
+              assert package_path.stat().st_size == size and size < 2**31
+              assert sha256(package_path) == sha, 'CI ZIP checksum mismatch'
+              print(f'{tag}: verified unchanged ZIP, {size} bytes', flush=True)
+
+              (out / 'SHA256SUMS.txt').write_text(f'{sha}  {filename}\n', encoding='utf-8')
+              (out / 'update-report.json').write_bytes(report_bytes)
+              (out / 'minotaur-baseline.json').write_bytes(baseline_bytes)
+              notes = work / 'release-notes.md'
+              notes.write_text(notes_text(report), encoding='utf-8')
+
+              release = existing
+              if release is None:
+                  gh('release', 'create', tag, '--repo', repo, '--target', source,
+                     '--title', 'Minotaur Rebalance 3.8 — Windows update', '--notes-file', str(notes),
+                     '--draft', '--latest=false')
+                  for _ in range(30):
+                      release = find_release()
+                      if release is not None:
+                          break
+                      time.sleep(2)
+              assert release is not None and release['draft'] and release['target_commitish'] == source
+              release_id = release['id']
+              paths = sorted(out.iterdir())
+              gh('release', 'upload', tag, '--repo', repo, '--clobber', *[str(path) for path in paths])
+              release = api(f'releases/{release_id}')
+              assets = {asset['name']: asset for asset in release['assets']}
+              assert set(assets) == {path.name for path in paths}, 'Incomplete release assets'
+              verify_zip_asset(release)
+              for path in paths:
+                  if path == package_path:
+                      continue
+                  asset = assets[path.name]
+                  assert asset['state'] == 'uploaded' and asset['size'] == path.stat().st_size
+                  assert asset['digest'] == 'sha256:' + sha256(path), f'Release asset checksum mismatch: {path.name}'
+              gh('release', 'edit', tag, '--repo', repo, '--notes-file', str(notes),
+                 '--draft=false', '--latest=true')
+              release = api(f'releases/{release_id}')
+              assert not release['draft'] and not release['prerelease']
+              assert api(f'git/ref/tags/{tag}')['object']['sha'] == source
+              print('Published', release['html_url'], flush=True)
+
+          publish()
+          PY

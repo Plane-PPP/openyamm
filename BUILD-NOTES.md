@@ -1,7 +1,11 @@
 # OpenYAMM 3.10 local integration (2026-12-04)
 
-The port integrates OpenYAMM `3dc0fbe80f6b41d787cfdac1cc8ff7c078355021` on Minotaur 3.8.
-The Windows workflow names the 3.10 package and validates the existing #57 update baseline.
+The port integrates OpenYAMM `3dc0fbe80f6b41d787cfdac1cc8ff7c078355021`. The Windows 3.10 update targets
+the confirmed 3.8 #59 baseline, version `minotaur-3.8-4d8e1fb9dec9-59-1`, source
+`4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa`. The author installed and checked #59 over #57 on Windows 11
+on 2026-12-04. Since #59 the port integrates OpenYAMM 3.9 and 3.10, including Xeen voices and collision fixes,
+updated MM6–MM8 models, Hesper weather and map updates, and co-op fixes. The workflow will record the
+packaged commit SHA and the changed files since #59 in `BUILD-REVISION.txt`.
 Linux built the game and both test targets after the co-op actor record fix
 `5c2c3e9f17129276caaeb60c630fc5ae139c014e`. All 20 test groups, 28 workflow scenarios, 10 changed upstream
 scenarios and the 94-map Roguelike pool passed. The writer emits `OYMINO1/v207`. The Windows build and
@@ -28,7 +32,11 @@ SHA-256 `5079df16559b86c0b21088efeb98900fdbfd945818151e1d87c6ac740f02ea65`, as t
 
 On this machine, after the port was accepted, Map Studio's windowed game of the same tree showed the portrait picker as
 the research branch's reference frame, and the Medusa slice 0.8-baked-light loaded its city and undercroft bakes
-with and without `directional_lightmaps`. The user's check on Windows 11 is pending.
+with and without `directional_lightmaps`. On 2026-12-04 the author installed #59 over #57 on Windows 11 and
+confirmed the portrait picker and its OK button. #59 is the confirmed installed base for the next Windows update
+(`packaging/minotaur/latest-baseline.json`). The prepared `minotaur-release-3.8.yml` publishes the unchanged
+CI ZIP as one release asset with `SHA256SUMS.txt`, the update report and the baseline. Its notes ask players to
+check the ZIP's SHA-256 before unpacking.
 
 # OpenYAMM 3.6 integration and Windows test ZIP (2026-11-30)
 
@@ -52,8 +60,8 @@ builder's report. Range reads verified the ZIP directory, manifest, baseline and
 
 On 2026-12-01 the user installed #57 over #55 on Windows 11: old saves and the Medusa school level load. The first
 unpacking reported CRC errors in the `hesper.models.*` packs because the aria2c download had not finished (an
-`.aria2` file lay beside the ZIP); the completed download installed cleanly. #57 is the confirmed installed base
-(`packaging/minotaur/latest-baseline.json`). `minotaur-release-3.6.yml` publishes the unchanged ZIP in two parts with
+`.aria2` file lay beside the ZIP); the completed download installed cleanly. #57 became the confirmed installed
+base for #59. `minotaur-release-3.6.yml` publishes the unchanged ZIP in two parts with
 `Join-MinotaurUpdate.cmd`, and the release notes ask for the SHA-256 check before unpacking.
 
 # OpenYAMM 3.5 integration and Windows test ZIP (2026-11-29)
