@@ -100,7 +100,7 @@ public:
     {
         uint32_t id = 1;
         std::string key = "jadame";
-        std::string name = "Jadam";
+        std::string name = "Jadame";
         // "Begin in ..." for the party creation title; empty uses the continent card's line from the layout.
         std::string startText;
     };

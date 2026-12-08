@@ -387,6 +387,16 @@ std::optional<float> CombatRules::turnBasedWalkLimit() const
     return std::nullopt;
 }
 
+int CombatRules::turnBasedMinimumRecoveryTicks() const
+{
+    return 30;
+}
+
+float CombatRules::reviveRecoverySeconds(CharacterCondition) const
+{
+    return 0.0f;
+}
+
 CombatDamageType CombatRules::partySpellDamageType(uint32_t, CombatDamageType tableType) const
 {
     return tableType;
@@ -449,7 +459,8 @@ int resolveDamageToMonster(
     std::mt19937 &rng,
     const ActorRulesetFacts &targetFacts,
     const ActorRulesetFacts &attackerFacts,
-    const PartyMissileSource &missileSource)
+    const PartyMissileSource &missileSource,
+    double *pWeaponShare)
 {
     MonsterDamageHit hit = {};
 
@@ -464,6 +475,12 @@ int resolveDamageToMonster(
         hit.missileFlightDistance = missileSource.flightDistance;
         hit.blastMonsters = missileSource.blastMonsters;
         hit.carnageArrow = missileSource.carnageArrow;
+        hit.carnageTargets = missileSource.carnageTargets;
+        hit.targetKindFlags = missileSource.targetKindFlags;
+        hit.partyCount = missileSource.partyCount;
+        hit.pParty = missileSource.pParty;
+        hit.attackerMemberIndex = missileSource.attackerMemberIndex;
+        hit.targetEdgeDistance = missileSource.targetEdgeDistance;
     }
 
     hit.amount = damage + missileSource.addedElementalDamage;
@@ -473,6 +490,13 @@ int resolveDamageToMonster(
     hit.targetFacts = targetFacts;
     hit.attackerFacts = attackerFacts;
     hit.pRng = &rng;
-    return rules.damageToMonster(hit);
+    const int result = rules.damageToMonster(hit);
+
+    if (pWeaponShare != nullptr)
+    {
+        *pWeaponShare = hit.weaponShare;
+    }
+
+    return result;
 }
 }

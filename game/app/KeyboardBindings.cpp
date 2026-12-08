@@ -109,6 +109,9 @@ const std::array<KeyboardBindingDefinition, KeyboardActionCount> KeyboardBinding
         KeyboardBindingColumn::Left, 0, {InputBindingKind::Keyboard, SDL_SCANCODE_M, 0}, true},
     {KeyboardAction::SkillRotation, "skill_rotation", Engine::trNoop("Rotation Switch"), KeyboardBindingPage::Hidden,
         KeyboardBindingColumn::Left, 0, {InputBindingKind::Keyboard, SDL_SCANCODE_R, 0}, true},
+    {KeyboardAction::HoldBackMasteries, "hold_back_masteries", Engine::trNoop("Hold Back Masteries"),
+        KeyboardBindingPage::Hidden,
+        KeyboardBindingColumn::Left, 0, {InputBindingKind::Keyboard, SDL_SCANCODE_H, 0}, true},
     {KeyboardAction::KnightCharge, "knight_charge", Engine::trNoop("Knight Charge"), KeyboardBindingPage::Hidden,
         KeyboardBindingColumn::Left, 0, {}, true},
     {KeyboardAction::ShowItemRarity, "show_item_rarity", Engine::trNoop("Show Item Rarity"),
@@ -223,6 +226,8 @@ const std::array<KeyboardBindingDefinition, KeyboardActionCount> KeyboardBinding
         KeyboardBindingColumn::Left, 0, {InputBindingKind::Keyboard, SDL_SCANCODE_T, 0}, true},
     {KeyboardAction::LootPouch, "loot_pouch", Engine::trNoop("Loot Pouch"), KeyboardBindingPage::Hidden,
         KeyboardBindingColumn::Left, 0, {InputBindingKind::Keyboard, SDL_SCANCODE_G, 0}, true},
+    {KeyboardAction::Inspect, "inspect", Engine::trNoop("Inspect"), KeyboardBindingPage::Hidden,
+        KeyboardBindingColumn::Left, 0, {}, true},
 }};
 
 const std::array<KeyboardScancodeName, 98> KeyboardScancodeNames = {{
@@ -470,6 +475,14 @@ InputBinding parseInputBindingName(const std::string &name)
     {
         return mouseButtonInputBinding(SDL_BUTTON_LEFT);
     }
+    if (normalized == "mouseright" || normalized == "rightmouse" || normalized == "rmb")
+    {
+        return mouseButtonInputBinding(SDL_BUTTON_RIGHT);
+    }
+    if (normalized == "mousemiddle" || normalized == "middlemouse" || normalized == "mmb")
+    {
+        return mouseButtonInputBinding(SDL_BUTTON_MIDDLE);
+    }
 
     if (normalized == "mousewheelup" || normalized == "wheelup")
     {
@@ -589,6 +602,14 @@ std::string inputBindingDisplayName(const InputBinding &binding)
         if (binding.mouseButton == SDL_BUTTON_LEFT)
         {
             return Engine::tr("LMB");
+        }
+        if (binding.mouseButton == SDL_BUTTON_RIGHT)
+        {
+            return Engine::tr("RMB");
+        }
+        if (binding.mouseButton == SDL_BUTTON_MIDDLE)
+        {
+            return Engine::tr("MMB");
         }
         return Engine::tr("Mouse {button}", {{"button", static_cast<int>(binding.mouseButton)}});
 
