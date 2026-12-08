@@ -5,8 +5,19 @@ the confirmed 3.8 #59 baseline, `minotaur-3.8-4d8e1fb9dec9-59-1`, source
 `4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa`. It will record the packaged commit and changes since #59
 in `BUILD-REVISION.txt`. Linux built the game and both test targets. All 21 test groups, 29 workflow scenarios,
 seven changed upstream scenarios, five named-mod and co-op scenarios and the 94-map Roguelike pool passed.
-The writer emits `OYMINO1/v209`. A Windows build and installation check are pending.
+The writer emits `OYMINO1/v209`.
 [Integration record and Linux checks](docs/research/openyamm-3.11-integration.md)
+
+Windows run #61 (`47978447755`, source `5e6d306ea3c9`) built `minotaur-3.11-5e6d306ea3c9-61-1` over #59:
+preflight, desktop content, program and tests, and the PowerShell 5.1 updater tests passed, and the packaging job
+uploaded the ZIP (2 212 488 243 bytes, SHA-256 `ef6cb3e61e6bc99fe967df0aa10a045f74d04ecda497654baf121411cfdaa9ab`)
+and its baseline. Its last step, playing the packaged game, stopped on `rulesets/roguelike_v207_save.yml` because
+the workflow did not check out the new v207 fixture; `d278cb73a` adds it. On 2026-12-08 the author installed #61
+on Windows 11 and found no visible errors. #61 is the confirmed installed base for the next Windows update
+(`packaging/minotaur/latest-baseline.json`; the base file is the run's metadata baseline, unchanged).
+`minotaur-release-3.11.yml` publishes the unchanged CI ZIP in two parts with `Join-MinotaurUpdate.cmd`,
+`SHA256SUMS.txt`, the update report and the baseline as the latest release before the artifact expires on
+2026-12-15.
 
 # OpenYAMM 3.10 local integration (2026-12-04)
 
@@ -18,8 +29,9 @@ updated MM6–MM8 models, Hesper weather and map updates, and co-op fixes. The w
 packaged commit SHA and the changed files since #59 in `BUILD-REVISION.txt`.
 Linux built the game and both test targets after the co-op actor record fix
 `5c2c3e9f17129276caaeb60c630fc5ae139c014e`. All 20 test groups, 28 workflow scenarios, 10 changed upstream
-scenarios and the 94-map Roguelike pool passed. The writer emits `OYMINO1/v207`. The Windows build and
-installation checks are pending.
+scenarios and the 94-map Roguelike pool passed. The writer emits `OYMINO1/v207`. On 2026-12-08 the author
+installed Windows build #60 on Windows 11: it starts and loads without visible errors. #60 was not made a base;
+the 3.11 build #61 replaced it.
 [Linux preflight and integration record](docs/research/openyamm-3.10-integration.md)
 
 # OpenYAMM 3.8 integration and Windows test ZIP (2026-12-02)
