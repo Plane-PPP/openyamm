@@ -19,6 +19,9 @@ using namespace OpenYAMM::Game;
 
 TEST_CASE("An outdoor map drops a MAW caster's oldest Fire Spike for the new one; Standard refuses the fourth (C1)")
 {
+    // Load the shared tables before the map starts its own PhysFS session.
+    REQUIRE_MESSAGE(OpenYAMM::Tests::regressionGameDataLoaded(), OpenYAMM::Tests::regressionGameDataFailure());
+    const OpenYAMM::Tests::RegressionGameData &regressionData = OpenYAMM::Tests::regressionGameData();
     OpenYAMM::Engine::AssetFileSystem assets;
     const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
     REQUIRE(assets.initialize(sourceRoot, sourceRoot / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1, "mm7"));
@@ -32,7 +35,7 @@ TEST_CASE("An outdoor map drops a MAW caster's oldest Fire Spike for the new one
     for (const bool mawRules : {false, true})
     {
         CAPTURE(mawRules);
-        Party party = OpenYAMM::Tests::makeSpellRegressionParty(OpenYAMM::Tests::regressionGameData());
+        Party party = OpenYAMM::Tests::makeSpellRegressionParty(regressionData);
 
         if (mawRules)
         {

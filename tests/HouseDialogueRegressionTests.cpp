@@ -4223,14 +4223,12 @@ TEST_CASE("dwi temple proprietor portrait uses mm8 overlay icon")
     }
 
 #ifndef _WIN32
-    // Windows reports DOS access flags here, rather than POSIX mode 0644.
+    // Git records whether the asset is executable. The other POSIX bits depend on the checkout's umask.
     const std::filesystem::perms portraitPermissions = std::filesystem::status(worldPortrait).permissions();
     CHECK_EQ(
-        portraitPermissions & std::filesystem::perms::all,
-        std::filesystem::perms::owner_read
-            | std::filesystem::perms::owner_write
-            | std::filesystem::perms::group_read
-            | std::filesystem::perms::others_read);
+        portraitPermissions & (std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec
+            | std::filesystem::perms::others_exec),
+        std::filesystem::perms::none);
 #endif
 
     CHECK_EQ(fnv1a64(readBinaryFileBytes(worldPortrait)), 0x4503bad3e143623dull);
