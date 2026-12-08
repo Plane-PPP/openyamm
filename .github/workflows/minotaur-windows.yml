@@ -72,8 +72,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MINOTAUR_UPSTREAM_VERSION: "3.10"
-  MINOTAUR_UPSTREAM_SHA: 3dc0fbe80f6b41d787cfdac1cc8ff7c078355021
+  MINOTAUR_UPSTREAM_VERSION: "3.11"
+  MINOTAUR_UPSTREAM_SHA: 9b027ef1ae709a21023b3deee168dfbe0208ab6c
   MINOTAUR_PACKAGE_MODE: ${{ inputs.package_mode || 'update' }}
 
 jobs:
@@ -622,7 +622,8 @@ jobs:
           number=0
           for scenario in $scenarios mm9/shop_after_world_switch.yml rulesets/medusa_start.yml \
               rulesets/roguelike_run.yml rulesets/roguelike_v184_save.yml rulesets/roguelike_v1_save.yml \
-              rulesets/roguelike_v194_save.yml rulesets/roguelike_v202_save.yml rulesets/roguelike_v203_save.yml rulesets/roguelike_worlds.yml \
+              rulesets/roguelike_v194_save.yml rulesets/roguelike_v202_save.yml rulesets/roguelike_v203_save.yml \
+              rulesets/roguelike_v207_save.yml rulesets/roguelike_worlds.yml \
               rulesets/standard_exit_dialog.yml \
               mm8/plane_gateway_keeps_buffs.yml turn_based/maw_potion_spends_turn.yml; do
             number=$((number + 1))

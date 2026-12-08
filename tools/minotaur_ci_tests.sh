@@ -15,7 +15,7 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 indoor-bake native-ui
+            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 upstream311 indoor-bake native-ui
             maw24)
 fi
 
@@ -118,6 +118,14 @@ for group in "${groups[@]}"; do
             # Weather rules for a map's lightning and strikes triggered by Lua or console.
             run upstream-310-unit-tests "$unit" \
                 --test-case="a map's weather entry tints its lightning*,a scripted lightning strike*" ;;
+        upstream311)
+            # Gamepad input, Arcomage, combat log, and the MAW 37601b87 sync.
+            upstream311_status=0
+            run upstream-311-unit-tests "$unit" \
+                --source-file='*GamepadTests.cpp,*MawSync37601b87*Tests.cpp,*ArcomageRegressionTests.cpp,*CombatLogTests.cpp,*MenuSettingsTests.cpp,*MawSpecExampleTests.cpp,*SpellRegressionTests.cpp,*WorldDecorationTests.cpp' || upstream311_status=$?
+            run upstream-311-runtime-tests "$runtime" \
+                --source-file='*MawSync37601b87*RuntimeTests.cpp' || upstream311_status=$?
+            (exit "$upstream311_status") ;;
         indoor-bake)
             # The indoor bake series (continuous charts, chart denoising, .lightdir, directional_lightmaps).
             run indoor-bake-tests "$unit" --source-file='*IndoorBakedLightingTests.cpp' ;;
