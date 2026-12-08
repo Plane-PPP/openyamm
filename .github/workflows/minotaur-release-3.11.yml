@@ -7,6 +7,11 @@ name: Publish verified Minotaur 3.11
 # Run #61 is marked failed only because its last step, "Play the packaged game", ran after the ZIP and the baseline
 # were uploaded and stopped on rulesets/roguelike_v207_save.yml: Windows CI did not check out the new v207 fixture
 # (fixed in d278cb73a). The checks below require every other job and every packaging step before it to pass.
+#
+# GITHUB_TOKEN cannot create a release whose target_commitish differs from the default branch under
+# .github/workflows/ (HTTP 403 "Resource not accessible by integration"; it would need workflows:write, which a
+# workflow cannot request). The tag is therefore created beforehand by an authorized push on the source commit,
+# and the release is created on that existing tag with --verify-tag and no --target.
 on:
   push:
     branches: [integration/minotaur-v3.11-20261208]
@@ -174,16 +179,14 @@ jobs:
 
           def publish():
               tag_ref = f'refs/tags/{tag}'
-              for ref in api(f'git/matching-refs/tags/{tag}'):
-                  if ref['ref'] == tag_ref:
-                      assert ref['object']['sha'] == source, f'{tag}: tag points to another source'
+              refs = [ref for ref in api(f'git/matching-refs/tags/{tag}') if ref['ref'] == tag_ref]
+              assert refs, f'{tag}: push the tag on {source} first'
+              assert refs[0]['object']['type'] == 'commit' and refs[0]['object']['sha'] == source, \
+                  f'{tag}: tag points to another source'
               existing = find_release()
-              if existing is not None:
-                  assert existing['target_commitish'] == source, f'{tag}: release points to another source'
-                  if not existing['draft']:
-                      assert api(f'git/ref/tags/{tag}')['object']['sha'] == source
-                      print(f'{tag}: already published at {existing["html_url"]}', flush=True)
-                      return
+              if existing is not None and not existing['draft']:
+                  print(f'{tag}: already published at {existing["html_url"]}', flush=True)
+                  return
 
               verify_run()
               artifacts = {a['id']: a for a in api(f'actions/runs/{run_id}/artifacts?per_page=100')['artifacts']}
@@ -248,7 +251,7 @@ jobs:
 
               release = existing
               if release is None:
-                  gh('release', 'create', tag, '--repo', repo, '--target', source,
+                  gh('release', 'create', tag, '--repo', repo, '--verify-tag',
                      '--title', 'Minotaur Rebalance 3.11 — Windows update', '--notes-file', str(notes),
                      '--draft', '--latest=false')
                   for _ in range(30):  # a new draft takes a moment to show up in the list
@@ -256,7 +259,8 @@ jobs:
                       if release is not None:
                           break
                       time.sleep(2)
-              assert release is not None and release['draft'] and release['target_commitish'] == source
+              assert release is not None and release['draft']
+              assert api(f'git/ref/tags/{tag}')['object']['sha'] == source
               release_id = release['id']
               paths = sorted(out.iterdir())
               gh('release', 'upload', tag, '--repo', repo, '--clobber', *[str(path) for path in paths])
