@@ -6902,6 +6902,35 @@ std::optional<GameSaveData> decodeGameSaveData(const std::vector<uint8_t> &bytes
     {
         migrateModSaveTalents(data, sourceVersion);
     }
+    else if (sourceVersion == 208)
+    {
+        // Official v3.11 gave the Lizardfolk portraits IDs in the range reserved by Medusa and Roguelike.
+        // Match the fork's character_data.txt IDs while leaving the official race and appearance intact.
+        const auto relocateLizardfolkPortrait = [](Character &character)
+        {
+            constexpr uint32_t LizardfolkRace = 11;
+            constexpr uint32_t FirstOfficialPortrait = 79;
+            constexpr uint32_t FirstMinotaurPortrait = 90;
+            constexpr uint32_t PortraitCount = 4;
+            if (character.raceId == LizardfolkRace && character.characterDataId >= FirstOfficialPortrait
+                && character.characterDataId < FirstOfficialPortrait + PortraitCount)
+            {
+                character.characterDataId += FirstMinotaurPortrait - FirstOfficialPortrait;
+            }
+        };
+        for (Character &member : data.party.members)
+        {
+            relocateLizardfolkPortrait(member);
+        }
+        for (AdventurersInnMember &member : data.party.adventurersInnMembers)
+        {
+            relocateLizardfolkPortrait(member.character);
+        }
+        for (Mm9PartyHireling &hireling : data.party.mm9Hirelings)
+        {
+            relocateLizardfolkPortrait(hireling.character);
+        }
+    }
     data.sourceSaveVersion = sourceVersion;
 
     return data;

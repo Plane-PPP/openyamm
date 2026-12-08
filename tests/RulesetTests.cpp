@@ -2208,6 +2208,53 @@ TEST_CASE("saves before the solo run load as party games")
     }
 }
 
+TEST_CASE("Official v208 Lizardfolk portraits migrate outside Minotaur's reserved portrait range")
+{
+    using namespace OpenYAMM::Game;
+    GameSaveData save = minimalSave();
+    for (uint32_t id = 79; id <= 82; ++id)
+    {
+        Character lizardfolk;
+        lizardfolk.characterDataId = id;
+        lizardfolk.raceId = 11;
+        lizardfolk.voiceId = 97;
+        save.party.members.push_back(lizardfolk);
+    }
+    save.party.adventurersInnMembers.push_back({save.party.members.front(), 8043});
+    save.party.mm9Hirelings.emplace_back().character = save.party.members.back();
+    Character heroine;
+    heroine.characterDataId = 79;
+    heroine.portraitTextureName = "med01-";
+    save.party.adventurersInnMembers.push_back({heroine, 1063});
+
+    std::string error;
+    std::vector<uint8_t> bytes = SaveSections::encodeGame(save);
+    stampOfficialSaveVersion(bytes, 208);
+    const auto restored = SaveSections::decodeGame(bytes, error);
+    REQUIRE_MESSAGE(restored, error);
+    REQUIRE_EQ(restored->party.members.size(), 4u);
+    for (size_t index = 0; index < restored->party.members.size(); ++index)
+    {
+        CHECK_EQ(restored->party.members[index].characterDataId, 90u + index);
+        CHECK_EQ(restored->party.members[index].raceId, 11u);
+        CHECK_EQ(restored->party.members[index].voiceId, 97);
+    }
+    REQUIRE_EQ(restored->party.adventurersInnMembers.size(), 2u);
+    CHECK_EQ(restored->party.adventurersInnMembers[0].character.characterDataId, 90u);
+    CHECK_EQ(restored->party.adventurersInnMembers[0].portraitPictureId, 8043u);
+    CHECK_EQ(restored->party.adventurersInnMembers[1].character.characterDataId, 79u);
+    CHECK_EQ(restored->party.adventurersInnMembers[1].character.portraitTextureName, "med01-");
+    REQUIRE_EQ(restored->party.mm9Hirelings.size(), 1u);
+    CHECK_EQ(restored->party.mm9Hirelings[0].character.characterDataId, 93u);
+
+    const auto resaved = roundTrip(*restored, error);
+    REQUIRE_MESSAGE(resaved, error);
+    REQUIRE_EQ(resaved->party.members.size(), 4u);
+    CHECK_EQ(resaved->party.members.back().characterDataId, 93u);
+    REQUIRE_EQ(resaved->party.adventurersInnMembers.size(), 2u);
+    CHECK_EQ(resaved->party.adventurersInnMembers[1].character.characterDataId, 79u);
+}
+
 TEST_CASE("Minotaur frozen MAW mod180 reads the retired alchemist as schema179 and migrates to 2.4")
 {
     using namespace OpenYAMM::Game;
