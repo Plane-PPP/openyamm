@@ -446,16 +446,16 @@ TEST_CASE("Pandora's Cube clears an item's repair and identify failures (E4)")
     CHECK_EQ(refined.target.rulesetFields.failedIdentifies, 0);
 }
 
-TEST_CASE("Save version 208 keeps an item's repair and identify failures; a 207 save reads them as none (E4)")
+TEST_CASE("Minotaur v209 keeps an item's repair and identify failures; a Minotaur v207 save reads them as none (E4)")
 {
     const GameSaveData save = saveWithFailures(5, 2);
-    std::vector<uint8_t> bytes = savedBytes(save, "208");
+    std::vector<uint8_t> bytes = savedBytes(save, "209");
     uint32_t version = 0;
     REQUIRE_GT(bytes.size(), 12u);
     std::memcpy(&version, bytes.data() + 8, sizeof(version));
-    CHECK_EQ(version, 208u);
+    CHECK_EQ(version, 209u);
 
-    const std::optional<GameSaveData> restored = loadBytes(bytes, "208_load");
+    const std::optional<GameSaveData> restored = loadBytes(bytes, "209_load");
     REQUIRE(restored.has_value());
     CHECK_EQ(restored->heldInventoryItem.rulesetFields.failedRepairs, 5);
     CHECK_EQ(restored->heldInventoryItem.rulesetFields.failedIdentifies, 2);
@@ -463,8 +463,8 @@ TEST_CASE("Save version 208 keeps an item's repair and identify failures; a 207 
     CHECK_EQ(restored->party.members[0].equipmentRuntime.mainHand.rulesetFields.failedRepairs, 5);
     CHECK_EQ(restored->party.members[0].equipmentRuntime.mainHand.rulesetFields.failedIdentifies, 2);
 
-    // A version 207 save is the same save without the two counts: the bytes that differ from a save with none.
-    const std::vector<uint8_t> without = savedBytes(saveWithFailures(0, 0), "208_none");
+    // A Minotaur v207 save (schema 206) is the same save without the two counts: the bytes that differ from a save with none.
+    const std::vector<uint8_t> without = savedBytes(saveWithFailures(0, 0), "209_none");
     REQUIRE_EQ(without.size(), bytes.size());
     std::vector<size_t> counts;
 

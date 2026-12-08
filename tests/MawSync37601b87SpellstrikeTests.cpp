@@ -664,22 +664,22 @@ TEST_CASE("H holds back auto-mastery's divisor masteries for a Spellstrike chara
     CHECK_FALSE(pNormal->gameRules().skills.toggleMasteryHoldBack(cleric).has_value());
 }
 
-TEST_CASE("Save version 208 keeps the hold-back switch; a 207 save holds nothing back (P3)")
+TEST_CASE("Minotaur v209 keeps the hold-back switch; a Minotaur v207 save holds nothing back (P3)")
 {
-    std::vector<uint8_t> bytes = savedBytes(saveWithHoldBack(true), "208");
+    std::vector<uint8_t> bytes = savedBytes(saveWithHoldBack(true), "209");
     uint32_t version = 0;
     REQUIRE_GT(bytes.size(), 12u);
     std::memcpy(&version, bytes.data() + 8, sizeof(version));
-    CHECK_EQ(version, 208u);
+    CHECK_EQ(version, 209u);
 
-    const std::optional<GameSaveData> restored = loadBytes(bytes, "208_load");
+    const std::optional<GameSaveData> restored = loadBytes(bytes, "209_load");
     REQUIRE(restored.has_value());
     REQUIRE_EQ(restored->party.members.size(), 1u);
     CHECK(restored->party.members[0].rulesetState.holdDivisorMasteries);
     CHECK(restored->party.members[0].rulesetState.coverDisabled);
 
-    // A version 207 save is the same save without the switch: the one byte that differs from a save without it.
-    const std::vector<uint8_t> without = savedBytes(saveWithHoldBack(false), "208_off");
+    // A Minotaur v207 save (schema 206) is the same save without the switch: the one byte that differs from a save without it.
+    const std::vector<uint8_t> without = savedBytes(saveWithHoldBack(false), "209_off");
     REQUIRE_EQ(without.size(), bytes.size());
     std::vector<size_t> differing;
 

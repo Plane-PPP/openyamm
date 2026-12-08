@@ -1,0 +1,13 @@
+Minotaur 3.10 production writer (OYMINO1/v207, upstream schema 206).
+Recorded before merging OpenYAMM v3.11 on 2026-12-08 from the unmodified Linux
+binary of integration/minotaur-v3.10-20261204 at 5af78542d13c80c5b64fe242b4c7f28b28626774.
+The final two commits of that base change documentation and Windows packaging only.
+Binary: /home/plane/projects/openyamm-port/build/game/openyamm
+Binary SHA256: 7b154a09cee7e4f0ba2e97a98b0ca5ce6b428fec509a81b1656f6f41739acb5a
+Fixture SHA256: b450747c1768aebf5bfb8b63cdaac2299821df0d475a60732cf03dd354bfdcf0
+
+The base binary ran tests/scenarios/rulesets/roguelike_v203_save.yml with
+OPENYAMM_SCENARIO_SAVE_DIR set to keep roguelike_v203_resaved.oysav.
+The scenario loads the frozen 3.4 run, checks the party, shared loot pouch,
+route, talents and slain guardian, then writes and reloads that save.
+safe-heavy-run 20261208T010318Z-861772b2b2 completed all 16 steps.
