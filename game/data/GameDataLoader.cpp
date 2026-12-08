@@ -1159,7 +1159,6 @@ void GameDataLoader::setActiveWorldId(const std::string &worldId)
 void GameDataLoader::setActiveRuleset(const RulesetDefinition &ruleset)
 {
     m_activeRuleset = ruleset;
-    m_mapAssetLoadSharedCache.decorationRows.reset();
     m_appliedRulesetContributions.clear();
     // The cached decoration rows carry the ruleset's edits.
     m_mapAssetLoadSharedCache.decorationRows.reset();
@@ -5706,22 +5705,6 @@ bool GameDataLoader::loadSelectedMap(
     if (!ensureActorModelManifest(assetFileSystem))
     {
         return false;
-    }
-
-    // Model lookup, collision and event dispatch all use the same decoration registry.
-    if (!m_mapAssetLoadSharedCache.decorationRows)
-    {
-        std::vector<std::vector<std::string>> rows;
-        std::string error;
-        if (!loadDecorationTableRows(assetFileSystem, rows, error, [&](std::vector<std::vector<std::string>> &tableRows)
-            {
-                return applyActiveRulesetTable(assetFileSystem, EngineDecorationTablePath, tableRows);
-            }))
-        {
-            std::cerr << "Failed to load the decoration table: " << error << '\n';
-            return false;
-        }
-        m_mapAssetLoadSharedCache.decorationRows = std::move(rows);
     }
 
     // D-55: a world whose glow is content draws it with Surface materials off.
