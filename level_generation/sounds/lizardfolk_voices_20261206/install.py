@@ -13,7 +13,7 @@ A voice is installed when its design has a saved voice (picks.yml `voice_id`) an
 - engine/data_tables/character_voices.txt gets the set's column (97-100): the slot rows its sound ids, the Man/Woman
   rows its sex, the Notes row its name; columns up to the highest installed set are kept, an uninstalled one in between
   all silent;
-- engine/data_tables/character_data.txt gives the set's portrait (rows 79-82) the set as its default voice.
+- engine/data_tables/character_data.txt gives the set's portrait (rows 90-93) the set as its default voice.
 
 Files are written as a temporary file and renamed (assets_dev files may share their inode with hard-link play roots).
 """

@@ -2,7 +2,7 @@
 
     python3 -I build_race_assets.py <folder with 'lizman 1', 'lizman 2', 'lizwoman 1', 'lizwoman 2'> <output dir>
 
-Writes, per character, x2 icons named as character_data.txt rows 79-82 expect:
+Writes, per character, x2 icons named as character_data.txt rows 90-93 expect:
   <prefix>bod, <prefix>rhd, <prefix>rhu, <prefix>rhb, <prefix>lho, <prefix>lhd, <prefix>lhu   doll layers
   <prefix>-01 .. <prefix>-56                                                                face frames (118x158)
   npc<id>                                                                                   roster portrait (126x146)

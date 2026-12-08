@@ -110,7 +110,7 @@ The user: "implement it into the game both mmmerge and maw, make maw passive tha
 - Art: `build_race_assets.py <folder with the four packs> <out>` cuts every layer and installs nothing itself; its
   output (256 PNGs, 0644) went into `assets_dev/engine/icons_x2/`: `lzm1 lzm2 lzf1 lzf2` + `bod rhd rhu rhb lho lhd
   lhu`, faces `<prefix>-01..56`, NPC portraits `npc8043..8046` (Adventurer's Inn roster).
-- Portraits: `character_data.txt` rows 79 lzm1, 80 lzf1, 81 lzm2, 82 lzf2 (male doll type 0, female doll type 1,
+- Portraits: `character_data.txt` rows 90 lzm1, 91 lzf1, 92 lzm2, 93 lzf2 (male doll type 0, female doll type 1,
   race 11, world tag mm8 like the other base portraits).
 - Standard (MMMerge): `class_starting_stats.txt` "Lizardfolk (11)" (the first unused race column): Intellect and
   Personality 7/20 at step 1/2, Endurance and Speed 14/30 at step 2, the rest human (MAW reads the same table);
@@ -173,5 +173,5 @@ lines over the MM6-MM8 sound types), `gen_jobs.py` -> `jobs.yml`, `install.py`, 
   "The spell waits" is heard as "This bell waits" in all three takes (the same sounds run together). Loudness
   matched to the MM8 voices.
 - Installed: `engine/audio/voices/lizardfolk/v<set>_<slot>.wav` (IMA ADPCM 22 kHz mono), sounds 9400-9783 in
-  `engine/data_tables/sounds.txt`, voice sets 97 (Male A, row 79 lzm1), 98 (Male B, row 81 lzm2), 99 (Female A, row
-  80 lzf1) and 100 (Female B, row 82 lzf2) in `character_voices.txt`, each the default voice of its portrait.
+  `engine/data_tables/sounds.txt`, voice sets 97 (Male A, row 90 lzm1), 98 (Male B, row 92 lzm2), 99 (Female A, row
+  91 lzf1) and 100 (Female B, row 93 lzf2) in `character_voices.txt`, each the default voice of its portrait.

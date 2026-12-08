@@ -14,7 +14,7 @@ VOICES = [
     {
         'set': 97,
         'key': 'lzm1',
-        'portrait': 79,
+        'portrait': 90,
         'sex': 'male',
         'name': 'Lizardfolk Male A',
         'prompt': (
@@ -25,7 +25,7 @@ VOICES = [
     {
         'set': 98,
         'key': 'lzm2',
-        'portrait': 81,
+        'portrait': 92,
         'sex': 'male',
         'name': 'Lizardfolk Male B',
         'prompt': (
@@ -36,7 +36,7 @@ VOICES = [
     {
         'set': 99,
         'key': 'lzf1',
-        'portrait': 80,
+        'portrait': 91,
         'sex': 'female',
         'name': 'Lizardfolk Female A',
         'prompt': (
@@ -47,7 +47,7 @@ VOICES = [
     {
         'set': 100,
         'key': 'lzf2',
-        'portrait': 82,
+        'portrait': 93,
         'sex': 'female',
         'name': 'Lizardfolk Female B',
         'prompt': (
