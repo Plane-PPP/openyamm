@@ -1,3 +1,13 @@
+# OpenYAMM 3.11 local integration (2026-12-08)
+
+The port integrates OpenYAMM `9b027ef1ae709a21023b3deee168dfbe0208ab6c`. The Windows workflow targets
+the confirmed 3.8 #59 baseline, `minotaur-3.8-4d8e1fb9dec9-59-1`, source
+`4d8e1fb9dec97b8eef4b2b76ef95533a8e30c4fa`. It will record the packaged commit and changes since #59
+in `BUILD-REVISION.txt`. Linux built the game and both test targets. All 21 test groups, 29 workflow scenarios,
+seven changed upstream scenarios, five named-mod and co-op scenarios and the 94-map Roguelike pool passed.
+The writer emits `OYMINO1/v209`. A Windows build and installation check are pending.
+[Integration record and Linux checks](docs/research/openyamm-3.11-integration.md)
+
 # OpenYAMM 3.10 local integration (2026-12-04)
 
 The port integrates OpenYAMM `3dc0fbe80f6b41d787cfdac1cc8ff7c078355021`. The Windows 3.10 update targets

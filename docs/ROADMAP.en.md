@@ -2,6 +2,14 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.11 integration (2026-12-08)
+
+Target `v3.11`, `9b027ef1ae709a21023b3deee168dfbe0208ab6c`. The `OYMINO1/v209` writer uses schema 208.
+Previous v207 saves read as schema 206. Includes gamepad support, Lizardfolk and the MAW update. Lizardfolk
+portraits move to IDs 90–93 with a migration for official v3.11 saves.
+The Windows workflow targets baseline #59. Independent review and Windows verification are pending.
+[3.11 integration record](research/openyamm-3.11-integration.md)
+
 ## OpenYAMM 3.10 — port (2026-12-04)
 
 Target `v3.10`, `3dc0fbe80f6b41d787cfdac1cc8ff7c078355021`. The `OYMINO1/v207` writer uses schema 206

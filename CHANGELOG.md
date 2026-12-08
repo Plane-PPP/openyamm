@@ -1,3 +1,11 @@
+# OpenYAMM 3.11 integration (2026-12-08)
+
+Integrated v3.11 with gamepad input, Lizardfolk, the MAW 37601b87 sync and the Arcomage update.
+Minotaur writes `OYMINO1/v209` (schema 208) and reads the previous production format, `OYMINO1/v207`
+(schema 206). Lizardfolk portraits use IDs 90–93, with a migration for official v3.11 saves. Medusa and Roguelike
+keep the heroine's existing portrait ID. Medusa's Nighon start, roster recruitment and custom portrait imports carry forward.
+[Integration record](docs/research/openyamm-3.11-integration.md)
+
 # OpenYAMM 3.10 integration (2026-12-04)
 
 Integrated the official v3.10 tag, including the 3.9 indoor ambient floor and Xeen voices, reworked MM6–MM8
