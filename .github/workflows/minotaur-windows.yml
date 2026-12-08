@@ -502,6 +502,7 @@ jobs:
             /tests/fixtures/minotaur-2.7-v194-roguelike.oysav
             /tests/fixtures/minotaur-3.2-v202-roguelike.oysav
             /tests/fixtures/minotaur-3.4-v203-roguelike.oysav
+            /tests/fixtures/minotaur-3.10-v207-roguelike.oysav
             /assets_dev/engine/data_tables/npc.txt
             /assets_dev/engine/data_tables/npc_topic.txt
             /assets_dev/engine/ui/gameplay/character.yml
