@@ -17774,6 +17774,8 @@ bool IndoorWorldRuntime::actorRuntimeState(size_t actorIndex, GameplayRuntimeAct
         state.hostileToParty = defaultActorHostileToParty(actor, m_pMonsterTable);
         state.hasDetectedParty = defaultActorHasDetectedParty(actor, state.hostileToParty);
     }
+    state.partyControlled = pEffectState != nullptr && m_pGameplayActorService != nullptr
+        && m_pGameplayActorService->isPartyControlledActor(pEffectState->controlMode);
     state.combatTargetingParty = pAiState != nullptr
         && state.hostileToParty
         && state.hasDetectedParty
@@ -26044,7 +26046,7 @@ bool IndoorWorldRuntime::checkMonstersKilled(
         switch (static_cast<EvtActorKillCheck>(checkType))
         {
             case EvtActorKillCheck::Any:
-                matches = true;
+                matches = actor.summonerMemberIndex < 0;
                 break;
 
             case EvtActorKillCheck::Group:
