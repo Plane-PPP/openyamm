@@ -3165,8 +3165,8 @@ CharacterAttackProfile GameMechanics::buildBaseCharacterAttackProfile(
         - profile.axe.armsmasterBonus;
     profile.axe.enchantmentBonus = character.meleeWeaponDamageBonus;
     profile.axe.flatBonus = character.permanentBonuses.meleeDamage + character.magicalBonuses.meleeDamage;
-    profile.axe.weaponMin = resolveMeleeMinDamageItemBonus(equippedItems);
-    profile.axe.weaponMax = resolveMeleeMaxDamageItemBonus(equippedItems);
+    profile.axe.weaponMin = resolveMeleeMinDamageItemBonus(character, equippedItems);
+    profile.axe.weaponMax = resolveMeleeMaxDamageItemBonus(character, equippedItems);
     if (rulesetRows)
     {
         profile.meleeMinDamage = rulesetRows->meleeMinimumDamage;

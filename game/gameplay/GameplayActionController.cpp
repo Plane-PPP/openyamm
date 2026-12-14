@@ -1082,7 +1082,7 @@ void strikeClassAbilityFollowUps(
     };
     const auto strike = [&config, &world, &attacker, &rng](
                             const GameplayActionController::PartyAttackActorFacts &other,
-                            const CharacterAttackResult &part)
+                            CharacterAttackResult part)
     {
         int elementalDamage = 0;
         const int damage = resolveMeleeAppliedDamage(config, attacker, other, part, rng, elementalDamage);

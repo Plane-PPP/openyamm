@@ -504,9 +504,10 @@ TEST_CASE("Inventory hotfix character HP SP AC and resistance share a right alig
     std::ostringstream text;
     text << source.rdbuf();
     REQUIRE(manager.loadLayoutText("character.yml", text.str()));
+    const HudScaleFactors scaleFactors;
     for (const auto [width, height] : {std::pair{640, 480}, {1280, 720}, {2560, 1080}})
     {
-        const auto hp = GameplayHudCommon::resolveHudLayoutElement(manager, {}, {},
+        const auto hp = GameplayHudCommon::resolveHudLayoutElement(manager, {}, {}, scaleFactors,
             "CharacterStatHitPointsValue", width, height, 0, 0);
         REQUIRE(hp);
         for (const char *id : {"CharacterStatHitPointsValue", "CharacterStatSpellPointsValue",
@@ -515,7 +516,8 @@ TEST_CASE("Inventory hotfix character HP SP AC and resistance share a right alig
             const auto *element = manager.findElement(id);
             REQUIRE(element);
             CHECK(element->textAlignX == UiLayoutManager::TextAlignX::Right);
-            const auto rect = GameplayHudCommon::resolveHudLayoutElement(manager, {}, {}, id, width, height, 0, 0);
+            const auto rect = GameplayHudCommon::resolveHudLayoutElement(
+                manager, {}, {}, scaleFactors, id, width, height, 0, 0);
             REQUIRE(rect);
             CHECK(rect->x + rect->width == doctest::Approx(hp->x + hp->width));
             CHECK(element->textPadX == 0);

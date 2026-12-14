@@ -33,6 +33,11 @@ bool GameplayScreenRuntime::soloTalents() const
     return false;
 }
 
+bool GameplayScreenRuntime::soloHud() const
+{
+    return false;
+}
+
 // OpenYAMM 2.7's potion upkeep orders: not in these action tests.
 const MergedPotionSettingTable *GameplayScreenRuntime::mergedPotionSettingTable() const
 {
@@ -52,6 +57,17 @@ std::string GameplayItemService::restockUpkeepPotions(GameplayScreenRuntime &, b
 bool GameplayItemService::useCarriedItem(GameplayScreenRuntime &, size_t, const QuickItemSlots::PartyLocation &)
 {
     throw std::logic_error("Unexpected item use in headless action test");
+}
+
+std::optional<GameplayWorldPoint> GameplayFxService::blasterSource(const IGameplayWorldRuntime &) const
+{
+    throw std::logic_error("Unexpected blaster presentation in headless action test");
+}
+
+void GameplayFxService::queueSpellJump(
+    uint32_t, const std::array<float, 3> &, size_t, const std::array<float, 3> &)
+{
+    throw std::logic_error("Unexpected spell jump FX in headless action test");
 }
 
 void GameplayFxService::queueSurfaceEffect(
