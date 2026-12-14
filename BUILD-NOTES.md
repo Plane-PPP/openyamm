@@ -1,3 +1,13 @@
+# OpenYAMM 3.19 local integration (2026-12-14)
+
+The port integrates OpenYAMM `21b6089382eca628b6e27180fb06f25ca37a0161`.
+The Windows workflow uses the confirmed 3.11 #61 baseline,
+`minotaur-3.11-5e6d306ea3c9-61-1`. Its scenario job checks out the v209 fixture and reruns the save migration
+and a Rise of Baa scenario against the packaged game. The game writes `OYMINO1/v231`.
+Linux built the game and both test targets and passed the 31 workflow scenarios in 631 steps.
+The Linux verification and pending Windows checks are recorded in the integration report.
+[Integration record](docs/research/openyamm-3.19-integration.md)
+
 # OpenYAMM 3.11 local integration (2026-12-08)
 
 The port integrates OpenYAMM `9b027ef1ae709a21023b3deee168dfbe0208ab6c`. The Windows workflow targets

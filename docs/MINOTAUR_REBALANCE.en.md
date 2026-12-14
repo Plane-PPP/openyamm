@@ -1,6 +1,12 @@
 [Русский](MINOTAUR_REBALANCE.md) | **English**
 
 
+## OpenYAMM 3.19 compatibility (2026-12-14)
+
+Lethal Strike uses ID 53 after the four upstream skills at IDs 49–52. Saves still store the skill by name.
+Its formula, trainers and mastery requirements carry forward. Rise of Baa is available under Standard and MAW.
+Medusa and Roguelike keep their own rules and starts. [3.19 integration record](research/openyamm-3.19-integration.md)
+
 ## OpenYAMM 3.4 — Roguelike pouches (2026-11-26)
 
 The OpenYAMM 3.4 settings apply to dungeon runs. Party pouches puts potions, bottles, reagents and quest items in
@@ -551,7 +557,7 @@ the combat message reads `<имя> наносит смертельный уда�
 
 ### Compatibility and status
 
-> Stale: the numbers below belong to OpenYAMM 1.10. Lethal Strike now has ID 49 and the new mod format is 143.
+> The historical numbers below apply to OpenYAMM 1.10. In OpenYAMM 1.20, Lethal Strike received ID 49 and the mod used format 143.
 > The mapping table is `saveSchemaVersion` in `game/maps/SaveGame.cpp`.
 
 Skills are saved under string keys; existing IDs 0–39 were not shifted, LS was added as 40.

@@ -2,6 +2,14 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.19 integration (2026-12-14)
+
+Target `v3.19`, `21b6089382eca628b6e27180fb06f25ca37a0161`. The `OYMINO1/v231` writer uses schema 230
+and reads production v209 from 3.11 as schema 208. This port includes Arcane Magic, class abilities and summons,
+Doomfall, and Rise of Baa. Lethal Strike uses skill ID 53. The Windows workflow builds on baseline #61.
+Independent review and Windows verification are pending.
+[3.19 integration record](research/openyamm-3.19-integration.md)
+
 ## OpenYAMM 3.11 integration (2026-12-08)
 
 Target `v3.11`, `9b027ef1ae709a21023b3deee168dfbe0208ab6c`. The `OYMINO1/v209` writer uses schema 208.

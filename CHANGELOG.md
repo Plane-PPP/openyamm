@@ -1,3 +1,12 @@
+# OpenYAMM 3.19 integration (2026-12-14)
+
+Integrated v3.19 with Arcane Magic, class abilities and summons, Doomfall, Rise of Baa, restored MM6 spells
+and new co-op fixes. Minotaur writes `OYMINO1/v231` (schema 230) and reads the 3.11 production format
+`OYMINO1/v209` (schema 208). Lethal Strike moves to skill ID 53 because the four new skills use 49–52.
+Its name in saves, mastery requirements and balance are preserved. Rise of Baa is available in Standard and MAW.
+Medusa's Nighon start, portraits and roster recruitment, custom imports and Roguelike carry forward.
+[Integration record](docs/research/openyamm-3.19-integration.md)
+
 # OpenYAMM 3.11 integration (2026-12-08)
 
 Integrated v3.11 with gamepad input, Lizardfolk, the MAW 37601b87 sync and the Arcomage update.

@@ -2,6 +2,14 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.19 — перенос (2026-12-14)
+
+Цель `v3.19`, `21b6089382eca628b6e27180fb06f25ca37a0161`. Писатель `OYMINO1/v231` использует схему 230,
+формат 3.11 v209 читается как схема 208. Включены Arcane Magic, классы с призывом, Doomfall и Rise of Baa.
+Навык Lethal Strike занимает ID 53. Windows-workflow подготовлен поверх базы #61.
+Ожидаются независимое ревью и проверка Windows.
+[Отчёт об интеграции 3.19](research/openyamm-3.19-integration.md)
+
 ## OpenYAMM 3.11 — перенос (2026-12-08)
 
 Цель `v3.11`, `9b027ef1ae709a21023b3deee168dfbe0208ab6c`. Писатель `OYMINO1/v209` использует схему 208,
