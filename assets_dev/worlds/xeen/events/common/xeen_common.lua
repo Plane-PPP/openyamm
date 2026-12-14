@@ -151,9 +151,13 @@ function Xeen.promotionTarget(key, playerIndex)
     return nil
 end
 
--- Whether a member is of one of the MAW lines that count the promoter's quest (Xeen.PromotionQualifiers).
+-- Members who can earn MAW's promotion credit without a class change.
 function Xeen.qualifiesForPromotion(key, playerIndex)
     local current = classKey(GetPlayerClassName(playerIndex))
+    -- Another world's promotion can make a Dragon a Great Wyrm before it reaches Scaldrith.
+    if key == "dragon" and current == "greatwyrm" then
+        return evt.RulesetInfo().id == "maw" and not Xeen.isSet("q-c25.wyrm")
+    end
     for _, name in ipairs(Xeen.PromotionQualifiers[key] or {}) do
         if classKey(name) == current then
             return true
@@ -589,7 +593,7 @@ function Xeen.mirrorTowns(face, exceptId, untouchedOnly)
     local towns = {}
     for otherId, other in pairs(Xeen.Mirrors) do
         if other.face == face and otherId ~= exceptId and not (untouchedOnly and IsQBitSet(QBit(other.qbit))) then
-            table.insert(towns, other.town)
+            table.insert(towns, tr(other.town))
         end
     end
     table.sort(towns)
@@ -652,7 +656,7 @@ function Xeen.useMirror(id, eventId, continueStep)
     end
     local answers = {}
     for index, otherId in ipairs(choices) do
-        table.insert(answers, {Answer = Xeen.Mirrors[otherId].town, Step = index})
+        table.insert(answers, {Answer = tr(Xeen.Mirrors[otherId].town), Step = index})
     end
     AskChoiceWithAnswerSteps(eventId, #choices + 1, prompt, answers)
     return false

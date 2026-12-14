@@ -8,13 +8,20 @@
 #include "game/debug/MawTestParties.h"
 #include "game/events/EventRuntime.h"
 #include "game/events/ScriptedEventProgram.h"
+#include "game/gameplay/CorpseLootRuntime.h"
+#include "game/items/ItemEnchantRuntime.h"
 #include "game/items/ItemEnchantTables.h"
+#include "game/maps/ActorModelManifest.h"
 #include "game/maps/SaveGame.h"
 #include "game/maps/SaveSections.h"
 #include "game/party/SkillData.h"
+#include "game/rules/GameRules.h"
 #include "game/rules/LootFilter.h"
+#include "game/rules/maw/MawMonsterLevels.h"
 #include "game/tables/ClassSkillTable.h"
+#include "game/tables/ItemTable.h"
 #include "game/tables/SpellTable.h"
+#include "tests/SaveIndoorResetCarryCuts.h"
 
 #include <doctest/doctest.h>
 
@@ -29,6 +36,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <random>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -460,6 +468,157 @@ TEST_CASE("ruleset difficulty locks and the load-screen badge")
         "maw · Easy difficulty · Horizontal progression · Road to Insanity");
 }
 
+TEST_CASE("Rise of Baa is an independent adventure scenario under both rulesets")
+{
+    using namespace OpenYAMM::Game;
+    GameSaveData save = minimalSave();
+    RulesetSelection &selection = save.ruleset;
+    CHECK(selection.options.scenario == AdventureScenario::Original);
+    REQUIRE(applyRulesetOptionIds("rise_of_baa:solo:df_brutal", selection.options));
+    CHECK(selection.options.scenario == AdventureScenario::RiseOfBaa);
+    CHECK(describeRulesetSelection(selection, "") == "Solo run · Rise of Baa · Doomfall Brutal / Normal / Off");
+    for (const char *id : {StandardRulesetId, MawRulesetId})
+    {
+        selection.id = id;
+        std::string error;
+        const auto restored = roundTrip(save, error);
+        REQUIRE_MESSAGE(restored.has_value(), error);
+        CHECK(restored->ruleset == selection);
+    }
+
+    selection.options.scenario = AdventureScenario(2);
+    CHECK_FALSE(rulesetOptionsValid(selection.options));
+    REQUIRE(applyRulesetOptionIds("original", selection.options));
+    CHECK(selection.options.scenario == AdventureScenario::Original);
+}
+
+TEST_CASE("Standard friendly fire defaults on and older saves keep each ruleset's behaviour")
+{
+    using namespace OpenYAMM::Game;
+    CHECK(RulesetSelection{}.options.preferences.friendlyFire);
+    CHECK(standardRulesetDefinition().defaultOptions().preferences.friendlyFire);
+    GameSaveData save = minimalSave();
+    std::string error;
+    for (const char *id : {StandardRulesetId, MawRulesetId})
+    {
+        CAPTURE(id);
+        save.ruleset.id = id;
+        save.ruleset.options.preferences.friendlyFire = false;
+        const auto current = roundTrip(save, error);
+        REQUIRE_MESSAGE(current.has_value(), error);
+        CHECK_FALSE(current->ruleset.options.preferences.friendlyFire);
+
+        // Version 229 has the same layout. Its friendly fire flag only applied to MAW.
+        std::vector<uint8_t> bytes = SaveIndoorResetCarryCuts::serialize(save);
+        const uint32_t version = 229;
+        std::memcpy(bytes.data() + 8, &version, sizeof(version));
+        const auto legacy = SaveSections::decodeGame(bytes, error);
+        REQUIRE_MESSAGE(legacy.has_value(), error);
+        CHECK(legacy->ruleset.options.preferences.friendlyFire == save.ruleset.isStandard());
+    }
+}
+
+TEST_CASE("A version 227 save keeps Doomfall and starts in the Original scenario")
+{
+    using namespace OpenYAMM::Game;
+    GameSaveData save = minimalSave();
+    save.ruleset.options.doomfall = {4, 3, 2, false};
+    save.saveName = "Before Rise of Baa";
+    save.indoorSceneStates["6d01.blv"] = {};
+    save.outdoorWorldStates["oute3.odm"] = {};
+    std::vector<uint8_t> bytes = SaveIndoorResetCarryCuts::serialize(save);
+    const std::vector<size_t> cuts = SaveIndoorResetCarryCuts::mapDoomfallOffsets(save);
+    for (auto it = cuts.rbegin(); it != cuts.rend(); ++it)
+    {
+        bytes.erase(bytes.begin() + std::ptrdiff_t(*it));
+    }
+    SaveIndoorResetCarryCuts::eraseRulesetTail(save, bytes, 1);
+    const uint32_t version = 227;
+    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+    std::string error;
+    const auto restored = SaveSections::decodeGame(bytes, error);
+    REQUIRE_MESSAGE(restored.has_value(), error);
+    CHECK(restored->ruleset == save.ruleset);
+    CHECK(restored->indoorSceneStates.at("6d01.blv").doomfall == save.ruleset.options.doomfall);
+    CHECK(restored->outdoorWorldStates.at("oute3.odm").doomfall == save.ruleset.options.doomfall);
+    CHECK(restored->saveName == save.saveName);
+}
+
+TEST_CASE("Doomfall choices are independent of MAW and survive the save under either ruleset")
+{
+    using namespace OpenYAMM::Game;
+    GameSaveData save = minimalSave();
+    RulesetSelection &selection = save.ruleset;
+    CHECK_FALSE(selection.options.doomfall.active());
+    REQUIRE(applyRulesetOptionIds("df_brutal:density_plenty:bosses_swarm:full_rewards", selection.options));
+    CHECK(selection.options.difficulty == RulesetDifficulty::Maw);
+    CHECK(describeRulesetSelection(selection, "") == "Doomfall Brutal / Plenty / Swarm");
+    save.outdoorWorld.doomfall = {3, 0, 1, true};
+    save.indoorSceneStates["6d01.blv"].doomfall = {5, 1, 0, false};
+    for (const char *id : {StandardRulesetId, MawRulesetId})
+    {
+        selection.id = id;
+        std::string error;
+        const auto restored = roundTrip(save, error);
+        REQUIRE_MESSAGE(restored.has_value(), error);
+        CHECK(restored->ruleset == selection);
+        CHECK(restored->outdoorWorld.doomfall == save.outdoorWorld.doomfall);
+        CHECK(restored->indoorSceneStates.at("6d01.blv").doomfall == save.indoorSceneStates.at("6d01.blv").doomfall);
+    }
+
+    for (const DoomfallOptions invalid : {DoomfallOptions{7}, DoomfallOptions{2, 5}, DoomfallOptions{2, 0, 5}})
+    {
+        selection.options.doomfall = invalid;
+        CHECK_FALSE(rulesetOptionsValid(selection.options));
+    }
+}
+
+TEST_CASE("Doomfall scales both attacks once and combines kill XP bonuses with density")
+{
+    using namespace OpenYAMM::Game;
+    Party party;
+    party.seed(Party::createDefaultSeed());
+    MonsterTable::MonsterStatsEntry stats;
+    stats.hitPoints = 60;
+    stats.speed = 100;
+    stats.attack1Damage.diceRolls = 2;
+    stats.attack1Damage.diceSides = 5;
+    stats.attack2Damage.bonus = 10;
+    stats.spell1SkillLevel = 10;
+    party.setDoomfall({4, 3});
+    const GameplayMonsterBolsterResult monster =
+        party.rules().monsters.resolveMonster({.pParty = &party}, stats, nullptr);
+    CHECK(monster.maxHp == 120);
+    CHECK(monster.moveSpeed == 110);
+    CHECK(monster.attack1DamageDiceRolls == 2);
+    CHECK(monster.attack1DamageDiceSides == 8);
+    CHECK(monster.attack2DamageBonus == 15);
+    CHECK(monster.spell1SkillLevel == 12);
+    CHECK(monster.spell2SkillLevel == 0);
+    CHECK(monster.rewardMultiplier == 1);
+    MonsterKillReward kill{.baseExperience = 100, .baseHitPoints = 60};
+    CHECK(party.grantMonsterKillExperience(kill) == 48);
+    kill.facts.bossAffix = 1;
+    CHECK(party.grantMonsterKillExperience(kill) == 96);
+
+    CorpseLoot loot;
+    loot.loot.goldDiceRolls = 100;
+    loot.loot.goldDiceSides = 1;
+    const auto gold = [&]() { return rollMonsterCarriedLoot("", loot, nullptr, &party, "").items.at(0).goldAmount; };
+    CHECK(gold() == 40);
+    party.setDoomfall({4, 3, 0, false});
+    CHECK(gold() == 100);
+    CHECK(party.grantMonsterKillExperience(kill) == 240);
+    kill.facts = {};
+    constexpr std::array<uint32_t, 7> expectedXp = {100, 100, 100, 110, 120, 135, 150};
+    for (uint8_t difficulty = 0; difficulty < expectedXp.size(); ++difficulty)
+    {
+        party.setDoomfall({difficulty});
+        CHECK(party.grantMonsterKillExperience(kill) == expectedXp[difficulty]);
+        CHECK(gold() == 100);
+    }
+}
+
 TEST_CASE("ruleset option ids parse back to their values")
 {
     for (const RulesetDifficulty difficulty :
@@ -605,7 +764,7 @@ void moveSummaryPlaythroughToLegacyPlace(std::vector<uint8_t> &bytes)
 
 void eraseEmptyCounts(std::vector<uint8_t> &bytes, size_t offset, size_t count);
 
-// Where the party's pouches start in the save as written: after the party's last outdoor map (empty in these saves).
+// Where the party's pouches start after the initial cuts: after its last outdoor map (empty in these saves).
 // Found by writing the save again with that map named.
 size_t partyPouchesOffset(const OpenYAMM::Game::GameSaveData &save)
 {
@@ -616,8 +775,9 @@ size_t partyPouchesOffset(const OpenYAMM::Game::GameSaveData &save)
     const std::filesystem::path path = makeTemporaryRoot("pouch_probe").replace_extension(".oysav");
     std::string error;
     REQUIRE_MESSAGE(OpenYAMM::Game::saveGameDataToPath(path, probe, error), error);
-    const std::vector<uint8_t> probeBytes = readBytes(path);
+    std::vector<uint8_t> probeBytes = readBytes(path);
     std::filesystem::remove(path);
+    SaveIndoorResetCarryCuts::erase(probe, probeBytes);
     const auto markerIt = std::search(probeBytes.begin(), probeBytes.end(), marker.begin(), marker.end());
     REQUIRE(markerIt != probeBytes.end());
     // The map's name starts where, with no name, the pouches' counts do.
@@ -656,7 +816,8 @@ void erasePartyPouches(std::vector<uint8_t> &bytes, const OpenYAMM::Game::GameSa
 }
 
 // Saves before version 205 keep no implant kill count on their items (InventoryItem::implantKills): cuts its four bytes
-// from every item the save holds, found by a probe save whose items carry markers. The first cut, on the save as written.
+// from every item the save holds, found by a probe save whose items carry markers. The first cut after version 214's
+// (SaveIndoorResetCarryCuts, in the map states after the party), on the save as written.
 void eraseItemImplantKills(std::vector<uint8_t> &bytes, const OpenYAMM::Game::GameSaveData &save)
 {
     OpenYAMM::Game::GameSaveData probe = save;
@@ -712,8 +873,9 @@ void eraseItemImplantKills(std::vector<uint8_t> &bytes, const OpenYAMM::Game::Ga
     const std::filesystem::path path = makeTemporaryRoot("implant_kill_probe").replace_extension(".oysav");
     std::string error;
     REQUIRE_MESSAGE(OpenYAMM::Game::saveGameDataToPath(path, probe, error), error);
-    const std::vector<uint8_t> probeBytes = readBytes(path);
+    std::vector<uint8_t> probeBytes = readBytes(path);
     std::filesystem::remove(path);
+    SaveIndoorResetCarryCuts::erase(probe, probeBytes);
     REQUIRE_EQ(probeBytes.size(), bytes.size());
     std::vector<size_t> offsets;
 
@@ -752,6 +914,8 @@ void eraseLavaWalkBuff(std::vector<uint8_t> &bytes)
     eraseBytes(bytes, offset, BuffSize);
 }
 
+void eraseArcaneTimeStop(std::vector<uint8_t> &bytes, const OpenYAMM::Game::GameSaveData &save);
+
 // Saves before version 181 have no solo run: cuts the ruleset's last byte (the solo flag, before the name, the preview
 // and the playthrough id and time that end the summary block) and every character's empty action bar (twenty slots of
 // a kind byte, an id and a quick item slot, between the six empty quick item slots and the spellbook page, -1 in these
@@ -774,6 +938,7 @@ void eraseSoloRun(std::vector<uint8_t> &bytes, const OpenYAMM::Game::GameSaveDat
     }
 
     erasePartyPouches(bytes, save, characterItems * sizeof(uint32_t));
+    eraseArcaneTimeStop(bytes, save);
     eraseMonsterHealthPlayers(bytes);
     eraseEmptyMapInstance(bytes);
     constexpr size_t HeaderSize = 8 + sizeof(uint32_t);
@@ -864,6 +1029,79 @@ void eraseImplantSocketsAndLavaWalk(std::vector<uint8_t> &bytes, const OpenYAMM:
     }
     REQUIRE_EQ(found, characters);
     eraseLavaWalkBuff(bytes);
+}
+
+// Saves before version 211 keep no Time Stop: cuts each world's (its time left and total and caster, zero in these
+// saves; 211 and 212 also wrote a turn-based flag) after the monster health players count that ends minimalSave's
+// outdoor and indoor states, and every character's daily spell casts and day (zero) that end it, after its empty
+// talent state, with version 212's empty spell cooldown list after them. Called after eraseItemImplantKills and the
+// cuts placed by the save as written, before those of the layout identities, the indoor Armageddon and the players
+// count.
+void eraseArcaneTimeStop(std::vector<uint8_t> &bytes, const OpenYAMM::Game::GameSaveData &save)
+{
+    const auto eraseZeros = [&bytes](size_t offset, size_t count)
+    {
+        REQUIRE(offset + count <= bytes.size());
+        REQUIRE(std::all_of(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+            bytes.begin() + static_cast<std::ptrdiff_t>(offset + count), [](uint8_t byte) { return byte == 0; }));
+        eraseBytes(bytes, offset, count);
+    };
+    constexpr size_t TimeStopSize = 2 * sizeof(float) + sizeof(uint32_t);
+    eraseZeros(findValue(bytes, OutdoorLayoutMarker) + sizeof(uint64_t) + sizeof(uint8_t), TimeStopSize);
+    eraseZeros(findValue(bytes, IndoorArmageddonMarker) + 3 * sizeof(float) + 4 * sizeof(uint32_t)
+            + sizeof(std::underlying_type_t<OpenYAMM::Game::SkillMastery>) + sizeof(uint8_t),
+        TimeStopSize);
+
+    // Each character's record from its quick item slots, action bar and spellbook page (-1) on: the implants (without
+    // their kill counts), the condition expiry times, the empty statistics id, battle orders, fallback byte, upkeep
+    // list and talent ranks, and the talent state (an empty list, eight floats, an int and three flags).
+    constexpr size_t QuickSlotsSize = OpenYAMM::Game::QuickItemSlotCount * (sizeof(uint32_t) + sizeof(uint8_t));
+    constexpr size_t SlotSize = sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint8_t);
+    constexpr size_t BarSize = OpenYAMM::Game::ActionBarSlotCount * SlotSize;
+    constexpr size_t TalentStateSize = sizeof(uint64_t) + 8 * sizeof(float) + sizeof(int32_t) + 3 * sizeof(bool);
+    constexpr size_t DailySize = 2 * sizeof(uint8_t) + sizeof(int32_t) + sizeof(uint64_t);
+    std::vector<uint8_t> pattern(QuickSlotsSize + BarSize, uint8_t(0));
+    pattern.insert(pattern.end(), sizeof(int32_t), uint8_t(0xff));
+    const size_t characters = save.party.members.size() + save.party.mm9Hirelings.size();
+    size_t found = 0;
+    auto it = bytes.begin();
+    while (found < characters && (it = std::search(it, bytes.end(), pattern.begin(), pattern.end())) != bytes.end())
+    {
+        const size_t offset = static_cast<size_t>(it - bytes.begin()) + pattern.size()
+            + OpenYAMM::Game::ImplantSocketCount * oldEmptyImplantItemSize()
+            + sizeof(OpenYAMM::Game::Character::conditionExpireGameMinutes) + 4 * sizeof(uint64_t) + sizeof(uint8_t)
+            + TalentStateSize;
+        eraseZeros(offset, DailySize);
+        it = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
+        ++found;
+    }
+    REQUIRE_EQ(found, characters);
+}
+
+// Saves before version 210 keep no Arcane state on an outdoor actor (GameplayActorArcaneState, after its spawn
+// heading): markActorArcaneStates gives each actor a silence and a cage marker, eraseActorArcaneStates cuts each record
+// (four floats, an int and two flags from the first marker to the flag after the last, then the root and Time Stop
+// times of version 211).
+template <typename Actor>
+void markActorArcaneStates(std::vector<Actor> &actors)
+{
+    for (size_t index = 0; index < actors.size(); ++index)
+    {
+        actors[index].arcane.silenceRemainingSeconds = 7123.25f + float(index);
+        actors[index].arcane.cageRemainingSeconds = 8123.75f + float(index);
+    }
+}
+
+template <typename Actor>
+void eraseActorArcaneStates(std::vector<uint8_t> &bytes, const std::vector<Actor> &actors)
+{
+    for (const Actor &actor : actors)
+    {
+        const size_t begin = findValue(bytes, actor.arcane.silenceRemainingSeconds);
+        const size_t end = findValue(bytes, actor.arcane.cageRemainingSeconds) + sizeof(float) + sizeof(bool);
+        REQUIRE_EQ(end - begin, 4 * sizeof(float) + sizeof(int) + 2 * sizeof(bool));
+        eraseBytes(bytes, begin, end - begin + 2 * sizeof(float));
+    }
 }
 
 // Saves before version 162 have no map layout identities: cuts minimalSave's two, for a save stamped older.
@@ -1022,6 +1260,7 @@ TEST_CASE("an outdoor spawn keeps its original and combat headings when saved, i
     actors[0].spawnYawRadians = 1.2345678f;
     actors[0].yawRadians = -2.2222f;
     actors[1].yawRadians = 2.75f;
+    markActorArcaneStates(actors);
     const auto path = makeTemporaryRoot("outdoor_spawn_heading").replace_extension(".oysav");
     std::string error;
     REQUIRE_MESSAGE(saveGameDataToPath(path, save, error), error);
@@ -1033,7 +1272,10 @@ TEST_CASE("an outdoor spawn keeps its original and combat headings when saved, i
     CHECK(restored->outdoorWorld.mapActors[1].yawRadians == actors[1].yawRadians);
 
     auto bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseItemImplantKills(bytes, save);
+    eraseArcaneTimeStop(bytes, save);
+    eraseActorArcaneStates(bytes, actors);
     eraseBytes(bytes, findValue(bytes, actors[0].spawnYawRadians), sizeof(float));
     eraseImplantSocketsAndLavaWalk(bytes, save);
     // The mod writer also stores each outdoor actor's effective level. Keep its envelope when stamping schema 202.
@@ -1074,6 +1316,7 @@ TEST_CASE("saves written before rulesets load as the Standard ruleset")
     REQUIRE_MESSAGE(OpenYAMM::Game::saveGameDataToPath(path, save, error), error);
 
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseSoloRun(bytes, save);
     moveSummaryPlaythroughToLegacyPlace(bytes);
     erasePlaythroughStatistics(bytes);
@@ -1145,6 +1388,7 @@ TEST_CASE("the save list reads a save's summary alone, and older saves' summary 
         restored->ruleset, restored->saveName, restored->previewBmp});
 
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseSoloRun(bytes, save);
     moveSummaryPlaythroughToLegacyPlace(bytes);
     erasePlaythroughStatistics(bytes);
@@ -1184,6 +1428,7 @@ TEST_CASE("saves with the retired per-game loot choice load without it")
     // Versions 172 to 177 wrote the choice as the ruleset's last byte, in the summary block before the name, the
     // preview and the playthrough id and time. Put one back (off) and stamp version 177.
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseSoloRun(bytes, save);
     constexpr size_t HeaderSize = 8 + sizeof(uint32_t);
     constexpr size_t PlaythroughSize = sizeof(uint64_t) + sizeof(double);
@@ -1233,6 +1478,7 @@ TEST_CASE("saves before the Bow preference load with the bow on")
     // The summary block holds the map, the time, the ruleset, the name and the preview; the Bow preference (version
     // 154) is the ruleset's last byte, after the trainer hints (152). Cut it and stamp version 153.
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseSoloRun(bytes, save);
     moveSummaryPlaythroughToLegacyPlace(bytes);
     constexpr size_t HeaderSize = 8 + sizeof(uint32_t);
@@ -1280,6 +1526,7 @@ TEST_CASE("saves before the MM9 hirelings load with none")
 
     // Cut the party's hireling count (version 157) and stamp version 154 (before the last outdoor map, 155).
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseSoloRun(bytes, save);
     moveSummaryPlaythroughToLegacyPlace(bytes);
     eraseMm9HirelingCount(bytes, completionMarker);
@@ -1324,6 +1571,7 @@ TEST_CASE("saves before the MM9 formation load without member cells and with neu
 
     // Cut the party's formation cell count (version 158) and stamp version 157.
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseSoloRun(bytes, save);
     moveSummaryPlaythroughToLegacyPlace(bytes);
     std::array<uint8_t, sizeof(cellMarker)> markerBytes = {};
@@ -1492,6 +1740,7 @@ TEST_CASE("saves keep each character's ruleset state: toggles, elemental progres
     member.rulesetState.soloStoredMasteries["Merchant"] = OpenYAMM::Game::SkillMastery::Expert;
     // The next Divine Intervention (version 206).
     member.rulesetState.divineInterventionReadyGameMinutes = 4321.5f;
+    member.rulesetState.oneHeroChallenge = true;
     save.party.members.push_back(member);
 
     std::string error;
@@ -1527,6 +1776,7 @@ TEST_CASE("saves keep the MAW level banks, loot counters and each actor's rulese
     // The Journal's Progress tab: the maps left, the runs cleared and the bounties claimed.
     mawState.mapVisits["d10.blv"] = {7, 20, 31};
     mawState.dimensionRunsCleared = 3;
+    mawState.highestDimensionLevel = 325;
     mawState.bountiesClaimed = 5;
     mawState.usedStatDecorations["d10.blv"] = {{3, 0}, {7, 0}};
     save.party.rulesetState.madnessDeaths = 4;
@@ -1584,6 +1834,62 @@ TEST_CASE("saves keep the MAW level banks, loot counters and each actor's rulese
     CHECK_EQ(restored->indoorScene.mapDeltaData->actors[0].hp, 123456);
     CHECK(restored->indoorScene.mapDeltaData->actors[0].rulesetFacts == facts);
     CHECK_FALSE(roundTrip(minimalSave(), error)->mawState.has_value());
+}
+
+TEST_CASE("version 225 saves start without Guardian Angel or a Create Food limit")
+{
+    using namespace OpenYAMM::Game;
+    GameSaveData save = minimalSave();
+    save.mawState.emplace();
+    save.mawState->highestDimensionLevel = 77;
+    save.party.food = 13;
+    save.party.partyBuffs[size_t(PartyBuffId::LavaWalk)].remainingSeconds = 120.0f;
+    std::vector<uint8_t> bytes = SaveIndoorResetCarryCuts::serialize(save);
+    SaveIndoorResetCarryCuts::eraseRestoredSpells(save, bytes);
+    SaveIndoorResetCarryCuts::eraseRulesetTail(save, bytes, 1);
+    const uint32_t version = 225;
+    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+    std::string error;
+    const auto restored = SaveSections::decodeGame(bytes, error);
+    REQUIRE_MESSAGE(restored.has_value(), error);
+    REQUIRE(restored->mawState.has_value());
+    CHECK(restored->mawState->highestDimensionLevel == 77);
+    CHECK(restored->party.food == 13);
+    CHECK_FALSE(restored->party.rulesetState.createdFoodDay);
+    CHECK_FALSE(restored->party.partyBuffs[size_t(PartyBuffId::GuardianAngel)].active());
+    CHECK_FALSE(restored->party.campaign.lastTemple);
+    CHECK(restored->party.partyBuffs[size_t(PartyBuffId::LavaWalk)].remainingSeconds == 120.0f);
+}
+
+TEST_CASE("MAW saves before version 224 keep recruiting and start without a rift record")
+{
+    OpenYAMM::Game::GameSaveData save = minimalSave();
+    save.mawState.emplace();
+    save.mawState->arenaGoldPaid = 123456;
+    save.mawState->highestDimensionLevel = 0x1234abcd;
+    constexpr float Ready = 4321.5f;
+    save.party.members.emplace_back().rulesetState.divineInterventionReadyGameMinutes = Ready;
+    save.party.members.front().rulesetState.holdDivisorMasteries = true;
+    const std::filesystem::path path = makeTemporaryRoot("maw_223").replace_extension(".oysav");
+    std::string error;
+    REQUIRE_MESSAGE(OpenYAMM::Game::saveGameDataToPath(path, save, error), error);
+    std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::eraseRestoredSpells(save, bytes);
+    eraseBytes(bytes, findValue(bytes, save.mawState->highestDimensionLevel), sizeof(int32_t));
+    eraseBytes(bytes, findValue(bytes, Ready) + sizeof(float) + sizeof(bool), sizeof(bool));
+    SaveIndoorResetCarryCuts::eraseDoomfall(save, bytes);
+    const uint32_t version = 223;
+    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+    writeBytes(path, bytes);
+    const auto restored = OpenYAMM::Game::loadGameDataFromPath(path, error);
+    std::filesystem::remove(path);
+    REQUIRE_MESSAGE(restored.has_value(), error);
+    REQUIRE(restored->mawState.has_value());
+    CHECK_EQ(restored->mawState->arenaGoldPaid, 123456u);
+    CHECK_EQ(restored->mawState->highestDimensionLevel, 0);
+    REQUIRE_EQ(restored->party.members.size(), 1u);
+    CHECK(restored->party.members.front().rulesetState.holdDivisorMasteries);
+    CHECK_FALSE(restored->party.members.front().rulesetState.oneHeroChallenge);
 }
 
 TEST_CASE("ruleset option ids apply in any order")
@@ -1786,10 +2092,15 @@ TEST_CASE("the generated MAW patches apply cleanly to the engine tables")
         }
 
         Rows &rows = composed[key];
-        REQUIRE_MESSAGE(
-            OpenYAMM::Game::applyTableCellOverrides(
-                rows, readTable(package / table.path), table.keyColumn, table.headerRow, error),
-            error);
+
+        // An append-only contribution (the blaster ladders' rows) patches no cell.
+        if (!table.path.empty())
+        {
+            REQUIRE_MESSAGE(
+                OpenYAMM::Game::applyTableCellOverrides(
+                    rows, readTable(package / table.path), table.keyColumn, table.headerRow, error),
+                error);
+        }
 
         if (!table.appendPath.empty())
         {
@@ -1820,13 +2131,51 @@ TEST_CASE("the generated MAW patches apply cleanly to the engine tables")
     CHECK_EQ(specials.get(80)->kind, OpenYAMM::Game::SpecialItemEnchantKind::RulesetSpecial);
     CHECK_EQ(specials.get(73)->kind, OpenYAMM::Game::SpecialItemEnchantKind::None);
     CHECK_EQ(specials.get(18)->name, "Disease and Curse Immunity");
+    // OpenYAMM's school specials after MAW's class specials (Standard's 74 and 75), rolled on rings and amulets as
+    // of Fire Magic (30) is, and nothing after them.
+    REQUIRE(specials.get(81) != nullptr);
+    REQUIRE(specials.get(82) != nullptr);
+    CHECK_EQ(specials.get(81)->kind, OpenYAMM::Game::SpecialItemEnchantKind::ArcaneMagic);
+    CHECK_EQ(specials.get(82)->kind, OpenYAMM::Game::SpecialItemEnchantKind::SummoningMagic);
+    CHECK_EQ(specials.get(81)->slotWeights, specials.get(30)->slotWeights);
+    CHECK_EQ(specials.get(82)->slotWeights, specials.get(30)->slotWeights);
+    CHECK_EQ(specials.get(81)->rarityLevel, specials.get(30)->rarityLevel);
+    CHECK_EQ(specials.get(82)->rarityLevel, specials.get(30)->rarityLevel);
+    CHECK(specials.get(83) == nullptr);
+    // MAW's own pick (an Epic ring's special at pools 5 and 6): about as often as of Fire Magic.
+    OpenYAMM::Game::ItemDefinition ring;
+    ring.itemId = 137;
+    ring.equipStat = "Ring";
+    ring.skillGroup = "Misc";
+
+    for (const int pool : {5, 6})
+    {
+        CAPTURE(pool);
+        std::mt19937 rng{uint32_t(pool)};
+        std::map<uint16_t, int> counts;
+
+        for (int roll = 0; roll < 20000; ++roll)
+        {
+            ++counts[OpenYAMM::Game::ItemEnchantRuntime::chooseSpecialEnchantId(ring, specials, pool, rng).value_or(0)];
+        }
+
+        CAPTURE(counts[30]);
+        CAPTURE(counts[81]);
+        CAPTURE(counts[82]);
+        REQUIRE_GT(counts[30], 200);
+        CHECK_GT(counts[81] * 3, counts[30] * 2);
+        CHECK_LT(counts[81] * 3, counts[30] * 4);
+        CHECK_GT(counts[82] * 3, counts[30] * 2);
+        CHECK_LT(counts[82] * 3, counts[30] * 4);
+    }
 
     // The new classes' skill caps (class_perks.yml skill_caps.new_classes) and MAW's Supreme reading as Grandmaster.
     OpenYAMM::Game::ClassSkillTable classSkills;
     REQUIRE(classSkills.loadCapsFromRows(composed["class_skills.txt"]));
-    CHECK_EQ(classSkills.getClassCap("DeathKnight", "Axe"), OpenYAMM::Game::SkillMastery::Master);
-    CHECK_EQ(classSkills.getClassCap("LichKing", "DarkMagic"), OpenYAMM::Game::SkillMastery::Grandmaster);
-    CHECK_EQ(classSkills.getClassCap("MasterOfElements", "ManaShield"), OpenYAMM::Game::SkillMastery::Grandmaster);
+    // This test loads raw columns without registering MAW's class aliases first.
+    CHECK_EQ(classSkills.getClassCap("Death Knight", "Axe"), OpenYAMM::Game::SkillMastery::Master);
+    CHECK_EQ(classSkills.getClassCap("Lich King", "DarkMagic"), OpenYAMM::Game::SkillMastery::Grandmaster);
+    CHECK_EQ(classSkills.getClassCap("Master of Elements", "ManaShield"), OpenYAMM::Game::SkillMastery::Grandmaster);
     CHECK_EQ(classSkills.getClassCap("Seraphim", "Cover"), OpenYAMM::Game::SkillMastery::Master);
     CHECK_EQ(classSkills.getClassCap("Shaman", "Learning"), OpenYAMM::Game::SkillMastery::None);
     CHECK_EQ(classSkills.getClassCap("Champion", "Armsmaster"), OpenYAMM::Game::SkillMastery::Grandmaster);
@@ -1856,8 +2205,8 @@ TEST_CASE("the generated MAW patches apply cleanly to the engine tables")
     // Inferno 50 since MAW e6dcec35 (25 before).
     CHECK_EQ(manaAt(10, OpenYAMM::Game::SkillMastery::Normal), 50);
     CHECK_EQ(manaAt(123, OpenYAMM::Game::SkillMastery::Grandmaster), 60);
-    CHECK_EQ(manaAt(111, OpenYAMM::Game::SkillMastery::Master), 10);
-    CHECK_EQ(manaAt(111, OpenYAMM::Game::SkillMastery::Grandmaster), 15);
+    CHECK_EQ(manaAt(111, OpenYAMM::Game::SkillMastery::Master), 5);
+    CHECK_EQ(manaAt(111, OpenYAMM::Game::SkillMastery::Grandmaster), 5);
 
     // MAW's item rows (GAPS.md A2.4, A2.12, A2.13, L4.4, A4.9): two-handed halberds, book and special prices, the
     // removed potions and the black potions' art.
@@ -1925,6 +2274,12 @@ TEST_CASE("the generated MAW patches apply cleanly to the engine tables")
     CHECK_EQ(composed["house_rules.txt"][277].at(1), "5");
     CHECK_EQ(composed["house_rules.txt"][281].at(1), "6");
     CHECK_EQ(composed["house_rules.txt"][278].at(1), "7");
+    // Types 3 and 6 sell up to spell 10 (MAW 8fbb48d1); type 8, Standard's for MM8's Regna guild, stays at 10.
+    REQUIRE_GT(composed["house_rules.txt"].size(), 284);
+    CHECK_EQ(composed["house_rules.txt"][279].at(1), "10");
+    CHECK_EQ(composed["house_rules.txt"][282].at(1), "10");
+    CHECK_EQ(composed["house_rules.txt"][284].at(0), "8");
+    CHECK_EQ(composed["house_rules.txt"][284].at(1), "10");
 
     // Spellbooks keep MAW's (MMMerge's) drop weights, not Standard's raised ones (audit DAT-3, decision D4): 418 and
     // 1220 drop at treasure level 5 only (columns 2-7 are levels 1-6), and books are 5 % of level 3 drops, not 13.6 %.
@@ -1987,6 +2342,86 @@ TEST_CASE("the MAW ruleset declares every monster name it adds (audit CNT-13)")
     }
 
     CHECK(count > 0);
+}
+
+TEST_CASE("Rise of Baa encounters and models follow the adventure when changing games under the same ruleset")
+{
+    using namespace OpenYAMM::Game;
+    const StandardSkillNamesRestorer restoreSkillNames;
+    const std::filesystem::path source = OPENYAMM_SOURCE_DIR;
+    OpenYAMM::Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(source, source / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1));
+    GameDataLoader data;
+    data.setActorModels(true, {});
+
+    for (const char *pId : {StandardRulesetId, MawRulesetId})
+    {
+        CAPTURE(pId);
+        std::string error;
+        const std::optional<RulesetDefinition> ruleset = loadRulesetDefinition(assets, pId, error);
+        REQUIRE_MESSAGE(ruleset.has_value(), error);
+
+        for (const AdventureScenario scenario : {AdventureScenario::RiseOfBaa, AdventureScenario::Original})
+        {
+            const bool occupied = scenario == AdventureScenario::RiseOfBaa;
+            CAPTURE(occupied);
+            data.setActiveRuleset(*ruleset, scenario);
+            REQUIRE(data.loadCommonForGameplay(assets));
+            REQUIRE(data.ensureActorModelManifest(assets));
+            REQUIRE(data.actorModelManifest() != nullptr);
+            const MonsterTable &monsters = data.getMonsterTable();
+            const ActorModelManifest &models = *data.actorModelManifest();
+            CHECK(models.bindsMonster(952)); // The Summoner keeps its own Imp in both adventures.
+            CHECK_EQ(models.binds("BaaShepherd A"), occupied);
+            REQUIRE_EQ((monsters.findStatsById(14257) != nullptr), occupied);
+            CHECK_EQ((monsters.getRelationToParty(14164) > 0), occupied);
+
+            if (ruleset->id == MawRulesetId)
+            {
+                const MawMapLevels *pLevels = data.mawMapLevels();
+                REQUIRE(pLevels != nullptr);
+                CHECK(pLevels->bossHealthMultiplier(14257) == (occupied ? 2.25 : 1.0));
+                CHECK(pLevels->madnessLevel("oracle.blv") == (occupied ? 307 : 0));
+                CHECK(pLevels->usesMadnessMapLevel(14264) == occupied);
+                CHECK_FALSE(pLevels->usesMadnessMapLevel(14204)); // Infected civilians stay below combatants.
+            }
+            if (occupied)
+            {
+                const MapStatsEntry *pDesert = data.getMapStats().findByFileName("out04.odm");
+                REQUIRE(pDesert != nullptr);
+                CHECK(pDesert->encounter1.pictureName == (ruleset->id == MawRulesetId ? "BaaTroll" : "BaaMagog"));
+                CHECK(monsters.findStatsById(14257)->level == (ruleset->id == MawRulesetId ? 8 : 5));
+            }
+
+            const MapStatsEntry *pTown = data.getMapStats().findByFileName("oute3.odm");
+            REQUIRE(pTown != nullptr);
+            CHECK_EQ(pTown->encounter1.pictureName, occupied ? "BaaGoblin" : "BGoblin");
+            for (const MapStatsEntry &map : data.getMapStats().getEntries())
+            {
+                for (const MapEncounterInfo *pSlot : {&map.encounter1, &map.encounter2, &map.encounter3})
+                {
+                    if (!pSlot->pictureName.starts_with("Baa"))
+                    {
+                        continue;
+                    }
+
+                    CAPTURE(map.fileName);
+                    CAPTURE(pSlot->pictureName);
+                    REQUIRE(occupied);
+                    CHECK_EQ(pSlot->monsterName, pSlot->pictureName);
+                    for (int tier = 1; tier <= 3; ++tier)
+                    {
+                        const std::string picture = pSlot->pictureName + " " + char('A' + tier - 1);
+                        const MonsterTable::MonsterStatsEntry *pStats = monsters.findStatsByPictureName(picture);
+                        REQUIRE_MESSAGE(pStats != nullptr, picture);
+                        CHECK(models.bindsMonster(pStats->id));
+                        CHECK(monsters.getRelationToParty(pStats->id) > 0);
+                        CHECK_EQ(mawMonsterFamily(&monsters, pStats->id).row(2), pStats->id - tier + 2);
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("the MAW ruleset's every table contribution reaches a loader")
@@ -2115,12 +2550,14 @@ TEST_CASE("saves of version 192 load their two pouches, with an empty quest pouc
     save.party.pouches[size_t(ItemPouch::Alchemy)] = {potion, potion};
     REQUIRE(OpenYAMM::Game::saveGameDataToPath(path, save, error));
     std::vector<uint8_t> bytes = readBytes(path);
-    // The three pouch items as written, with their kill counts (205), which are cut first.
+    // The three pouch items as written, with their kill counts (205), which are cut first after version 214's.
     const size_t pouchItemsSize = bytes.size() - emptySize;
+    SaveIndoorResetCarryCuts::erase(save, bytes);
     eraseItemImplantKills(bytes, save);
     // The quest pouch's empty count follows the two pouches' counts and their three items, the waiting given items'
     // (version 199) follows it and the loot pouch's (202) ends the party.
     eraseEmptyCounts(bytes, pouchesOffset + 2 * sizeof(uint64_t) + pouchItemsSize - 3 * sizeof(uint32_t), 3);
+    eraseArcaneTimeStop(bytes, save);
     eraseMonsterHealthPlayers(bytes);
     eraseEmptyMapInstance(bytes);
     eraseImplantSocketsAndLavaWalk(bytes, save);
@@ -2162,10 +2599,12 @@ TEST_CASE("saves keep the items an event gave that wait for room")
     const std::filesystem::path path = makeTemporaryRoot("waiting_given").replace_extension(".oysav");
     REQUIRE(OpenYAMM::Game::saveGameDataToPath(path, older, error));
     std::vector<uint8_t> bytes = readBytes(path);
+    SaveIndoorResetCarryCuts::erase(older, bytes);
     // The items' kill counts (205) first; none lies before the pouches in this save.
     eraseItemImplantKills(bytes, older);
     // The waiting given items' empty count after the crafting, alchemy and quest pouches', and the loot pouch's (202).
     eraseEmptyCounts(bytes, pouchesOffset + 3 * sizeof(uint64_t), 2);
+    eraseArcaneTimeStop(bytes, older);
     eraseImplantSocketsAndLavaWalk(bytes, older);
     const uint32_t previousVersion = 198;
     stampOfficialSaveVersion(bytes, previousVersion);
@@ -2194,6 +2633,7 @@ TEST_CASE("saves before the solo run load as party games")
         std::string error;
         REQUIRE(OpenYAMM::Game::saveGameDataToPath(path, save, error));
         std::vector<uint8_t> bytes = readBytes(path);
+        SaveIndoorResetCarryCuts::erase(save, bytes);
         eraseSoloRun(bytes, save);
         // Version 180: the last before the solo run (181) and its talents (182).
         const uint32_t previousVersion = 180;

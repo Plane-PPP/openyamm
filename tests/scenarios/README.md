@@ -11,7 +11,7 @@ A scenario fails to load, naming the file, line, step and key, when a step uses:
 - a payload key its step does not know (`unknown spawn_actor key 'hostile' (known: ...)`);
 - inside `assert`, an unknown assert key (`unknown assert key 'homing_endz'`), or an unknown key in the blocks checked
   field by field: `projectiles`, `homing_ends`, `party_health`, `charges`, `actor_visible`, `mechanism`,
-  `runtime_event_variable`, `ruleset`; inside `wait_until.assert` anything but `mechanism`; in `press_action`'s `expect`
+  `runtime_event_variable`, `ruleset`; inside `wait_until.assert` anything but `mechanism`, inside `wait_until.until` an unknown assert key; in `press_action`'s `expect`
   anything but `dialogue_canceled` and in its `expect_before` anything but `dialog`.
 
 Before this a key the runner did not read passed silently (a `homing_ends` check "passed" before it existed). The key
@@ -39,7 +39,10 @@ charge modifier `charge_actor: {actor_index}` and `assert: {charges: {started, h
 min_misses}}`, `right_click_portrait: {item_id, carrier_index, member_index, inventory, release, expect}` (right-clicks
 a portrait with a pack item under the cursor through the live input path; a scroll's text must close on release, or with
 `release: true`, the Modern gesture of pressing on the crosshair and releasing on the portrait, stay until a left click;
-`mm8_right_click_portrait_item.yml`), and for rulesets `assert: {ruleset: {..., rolled_items_min, report_items}}` (how
+`mm8_right_click_portrait_item.yml`), `left_click_portrait: {member_index, actor_index, left_action, double_click}`
+(under the Classic scheme, binds a key binding, `use` by default, to the left button, stands the party so the actor is
+behind the portrait and clicks it: no dialogue may open, and a double click must open the inventory;
+`portrait_click_not_through_to_world.yml`), and for rulesets `assert: {ruleset: {..., rolled_items_min, report_items}}` (how
 many pack items the ruleset rolled, a loot rarity on the item; `report_items: true` prints every pack item with its
 ruleset fields).
 
@@ -65,8 +68,11 @@ healed after each blow, and compares the average damage and recovery with a reco
 member's attack spell for the run and lets the attack cast it; the weapon-attack bounds count swings and shots, which a
 spell cast is not: `maw_assassin_attack_spell.yml`); `spawn_actor: {monster_id, near_party: true}` summons beside the party;
 `damage_actor: {..., expect: refused}` passes when the hit does nothing (`all: true, spare: N` kills every actor but
-the first N, for a map left almost cleared: `maw_dimension_map_repeat.yml`); and a scenario's ruleset takes
-`friendly_fire: true` (or the option id `friendlyfire`) so hits on townsfolk count. A ruleset also takes `bow_disabled: true`
+the first N, for a map left almost cleared: `maw_dimension_map_repeat.yml`; `by: monster` makes it a blow from no one
+instead of the party's, for hurting a Summoner's pets, which the party's hits never touch outside friendly fire); and a
+scenario's ruleset takes `friendly_fire: true` or `false` (option ids `friendlyfire` and `nofriendlyfire`).
+It defaults to on in Standard and off in MAW. Standard always protects Summoner pets.
+A ruleset also takes `bow_disabled: true`
 (or the option ids `nobow` and `bow`, also for `set_ruleset`), MAW's Bow preference, which `assert: {ruleset: {...,
 bow_disabled}}` checks; `assert: {projectiles: {source: party, ...}}` counts the party's live missiles instead of
 the actors' (`maw_bow_disabled.yml`).
@@ -75,7 +81,8 @@ screen's Solo run row starts it); `"standard"` alone is the default. Scenarios p
 pouches off whatever settings.ini says; `new_game_flow: {party_pouches: true}` turns it on for that game (Standard's
 alchemy and quest pouches: `rulesets/quest_pouch_lich_promotion.yml`). The New loot pouch setting is also off by
 default in scenarios. Set `new_game_flow: {loot_pouch: true}` to send eligible ground loot to the shared tab.
-A `new_game_flow` party member may carry `battle_orders: {fallback: weapon|hold, orders: [...]}`
+A `new_game_flow` party member may carry `quick_spell: <table name>`, the spell its quick-cast key (`cast_ready`)
+casts (`arcane/standard_missiles_solo_held_quick_cast.yml`), and `battle_orders: {fallback: weapon|hold, orders: [...]}`
 (devdocs/BATTLE_ORDERS.md): each order is `{spell: <table name>}`, `{melee: true}`, `{shoot: true}` or, for a MAW
 solo run, `{talent: <talents.yml id>}` with optional
 `distance: [min, max]`, `ally_hp_below` and `keep_sp` (percent), `place: anywhere|indoors|outdoors` and `enabled`; an
@@ -84,7 +91,8 @@ optional `upkeep: [...]` beside `orders` is the member's upkeep list, spell orde
 are saved with the party.
 
 For spells and auras: `cast_spell: {member_index, spell_id, skill, mastery: 1-4, actor_index, target_member,
-target_point, scroll, expect}` casts through the party's spell system with full mana and no recovery (skill and mastery
+target_point, scroll, keep_recovery, expect}` casts through the party's spell system with full mana and no recovery
+afterwards unless `keep_recovery: true` leaves the cast's own (`arcane/standard_missiles.yml`) (skill and mastery
 set the spell's school first; `scroll: true` reads it from a scroll at that power instead; `target_point: [x, y, z]` is
 the ground point of a spell cast at the ground, Meteor Shower or Starburst: `mm9/open_air_spells.yml`;
 `telekinesis_chest: <index>` is the chest Telekinesis is aimed at: `coop/net_guest_telekinesis.yml`), and projectiles fly on with
@@ -112,12 +120,15 @@ a queued dialogue stays queued (`mm9/found_player_bootcamp.yml`). `assert: {jour
 present}}` checks a journal map pin (`maw_bounty.yml`). `press_action: {action, seconds}` also takes any key
 binding by its settings name (`attack`, `cast_ready`, `follower_1`, ...), held for one frame by default; a move within
 the map that a step asks for while it is held (a plate's teleport) happens in that frame, as in the game, and the held
-key walks on from there (a move to another map waits for a step that follows map moves); `gamepad: {buttons: [back, rb],
+key walks on from there (a move to another map waits for a step that follows map moves); with `pointer: [x, y]` the
+Classic controls hold it (no mouse look), the pointer resting at that point of the 640x480 view
+(`mm6/leave_dungeon_trigger_pointer_away.yml`); `gamepad: {buttons: [back, rb],
 left_stick: [x, y], right_stick, left_trigger, right_trigger, seconds}` holds a pad's state through the game's own
 mapping (`game/app/GamepadMapper.cpp`, the default bindings; stick y is down positive, one frame by default), the D-pad
 moving among the buttons the screen listed the frame before, so give a screen one idle `gamepad` frame first
 (`gamepad/walk_look_layers.yml`, `gamepad/dialogue_topic.yml`; the menu and quick save are the application's and stay
-outside it); `movement_segment` stops
+outside it); scenarios run with Smart Click off, and `new_game_flow: {smart_click: attack | use}` turns it on with
+the left mouse button bound to that action (`gamepad/attack_with_smart_click.yml`, issue 124); `movement_segment` stops
 steering the camera toward `expect_stop`'s facing once an event has moved the party (`xeen/dd17_belt_forward_held.yml`);
 and `setup_shortcut: {kind: hire_follower, id}` hires
 an NPC as a follower (`follower_keys.yml`). `assert: {quick_item_ring: {open, member_index}}` checks the potion
@@ -175,7 +186,8 @@ unidentified: `xeen/q-d7_gem_gear_identified.yml`), `pack_items()` (every pack i
 from the packs),
 `door_state(id)` (open, closed, opening, closing), `take_chest()` (the open chest's Take All), `close()` (Escape),
 `classes()` (the members' class names, space-separated), `party()` (for a log line: the selected member's index and
-each member's name, actual Might and condition bits), `experience(index)` (a member's, from 0), `conditions(index)` (a member's condition names,
+each member's name, actual Might, condition bits and HP), `hostiles(radius[, height])` (how many of the party's enemies
+live within `clear_hostiles`' reach; none harmed), `experience(index)` (a member's, from 0), `conditions(index)` (a member's condition names,
 space-separated), `gold()`,
 `remember(key, value)` and `recall(key)` (a value kept for the later `play_lua` steps of the run, such as the classes,
 experience or gold before a reward; nil when never remembered), `clear_hostiles(radius[, height])` (kills the party's enemies
@@ -195,9 +207,9 @@ run only. `save_game: {name, path}` keeps the save at a path (relative to the wo
 `select_topic: {match_label}` without `action_id` picks the line by its text (exactly, else the one containing it) and,
 when missing, lists the lines offered. `climb: {ladder, down, timeout_seconds}` walks to a scene ladder's foot (down:
 its top exit, which needs `grab_at_top`), faces it and climbs with the movement keys through the game's ladder rules; it
-fails unless the party takes hold within 3 s and lets go at the other end (`CLIMB` lines). `pick_up: {item_id, reach, gained}`
-takes an item lying in the map: within `reach` (default 400) of the party's eye, the camera turned at it, the use key;
-the item must reach the party (`PICKUP` lines).
+fails unless the party takes hold within 3 s and lets go at the other end (`CLIMB` lines). `pick_up: {item_id, reach, gained,
+via}` takes an item lying in the map: within `reach` (default 400) of the party's eye, the camera turned at it, the use
+key (or `via: touch_button`, the touch screens' context action button); the item must reach the party (`PICKUP` lines).
 
 For cinematics (devdocs/mm9_rework/MM9_CUTSCENES.md): `advance_runtime: {seconds, follow_map_move: true}` carries
 out a map move an event of the step asked for (a cinematic's last event, an exit), as the game's frame does; without
@@ -219,12 +231,17 @@ out), the drowning ticks taken on this map and its feet's height; the swim keys 
 water with no deck under it, as the water rule tests it (`xeen/x1_bridge_walkers.yml`).
 `assert: {actor_visible: {actor_index, room_matches_place: bool}}` checks indoors whether the room a monster is drawn
 by is the room its place lies in (`coop/net_replica_monsters_indoor.yml`).
+`assert: {actor_visible: {actor_index, got_hit: bool, dying: bool}}` checks whether a monster plays its hit reaction
+or its dying clip (`arcane/standard_time_stop_held_death.yml`).
 
 For monster AI (AI arenas, [mm9/ai/README.md](mm9/ai/README.md)): `ai_arena: {path, log}` sets an arena up (the map's
 actors hidden, the arena's monsters spawned, the party placed, the decision trace on), `assert: {ai_trace:
-{actor_index | arena_monster, decision | event, target, min_count, max_count, within_seconds, after, before, report}}`
-(`decision` one name or a list, any of which matches; `target` a whole target such as `actor:12` or its kind, `actor`)
-counts decision trace lines and `ai_trace_dump: {actor_index | arena_monster, decisions_only, last}` prints them.
+{actor_index | arena_monster, decision | event, target, latest, min_count, max_count, within_seconds, after, before,
+report}}` (`decision` one name or a list, any of which matches; `target` a whole target such as `actor:12` or its kind,
+`actor`, or `pet`, `beast`, `fiend`: an actor that is a Summoner's pet of that kind; `latest: true` counts only the
+actor's last line of that decision or event, so `event: target, latest: true` is what it targets now) counts decision
+trace lines and `ai_trace_dump: {actor_index | arena_monster, decisions_only, last}` prints them. Without an arena,
+`console: {line: "arena trace on"}` records every visible actor of the map (`summoner/aggro_*.yml`).
 
 For turn-based combat ([TURN_BASED_COMBAT_AUDIT.md](../../devdocs/TURN_BASED_COMBAT_AUDIT.md), `turn_based/`):
 `press_action: combat` toggles turn-based mode, `turn_based_turns: {count, max_seconds, game_speed}` plays turns through
@@ -233,7 +250,9 @@ each 1/30 s frame as fast mode and the turn-based speed settings do), and `asser
 {active, stage, front_member, actor_index, actor_queued, actor_effect, effect_min, effect_max, report}}` checks the turn
 engine (`front_member` is the member the queue waits for, or `none`; `actor_effect: slow | stun | paralyze | fear |
 control` with `effect_min`/`effect_max` checks the remaining seconds of a monster's effect, control being its charm,
-berserk or enslavement, and `actor_index` may be `last`; `report` prints the queue).
+berserk or enslavement; the Arcane effects are `arcane_silence | arcane_mark | spell_reaver | arcane_cage |
+arcane_root | time_stop` (and `arcane_mark_percent`, `power_drawn`); `actor_index` may be `last`; `report` prints the
+queue).
 `assert: {recovery_progress: {member_index, min, max}}` checks how far a member's recovery has run as the solo HUD's
 marks beside the cross show it (0 just begun, 1 ready, and 1 too while the recovery's length is unknown:
 `coop/net_solo_guest_recovery_marks.yml`).
@@ -242,6 +261,36 @@ points, `setup_shortcut: {kind: set_member_points, member_index, health, spell_p
 `remaining_min`/`remaining_max` in game seconds. The driver applies a completed turn's game time after each gameplay
 update, as the game's frame does. The `turn_based/` scenarios guard the audit's fixed findings and are part of the
 release list.
+`assert: {member_state: {member_index, class, skill, skill_mastery, skill_level_min, skill_level_max, knows_spells,
+unknown_spells}}` checks a member's class, a skill at a mastery (1-4) or better, the skill's level as its spells read it
+(trained plus item and follower bonuses: `skill_level_min`/`max`, e.g. a ring "of Summoning"), and the spells the
+spellbook shows as known or not (`Character::knowsSpell`). Every game has every layer (`summoner/`: the Summoner layer under Standard and MAW, party
+and solo; `every_game.yml`: offered with no choice, Sorcerers as before).
+`assert: {summoned_pets: {player, member_index, kind, count, mode, attacking, recall_cooling, monster_id, bodies,
+near_party, far_from_party, fighting, hp_full, hurt, report}}` checks a party's Summoner pets (the player's, the local
+party by default; a member's and a kind's when given), the party's pet order (`mode`: defend, stay, follow,
+aggressive; `attacking`: an Attack command runs) and their living bodies on the map (`fighting`: every body has a target, or none has);
+`turn_based: {pets_queued}` counts the local pets in the turn-based queue after their summoners
+(`summoner/pets_*.yml`). The pet commands are `press_action` bindings (`pet_attack`, `pet_defend`, `pet_stay`,
+`pet_follow`, `pet_recall`, `pet_aggressive`); `pet_defend` toggles Defend and Aggressive as its key does
+(`summoner/aggressive_*.yml`). For a flying party (`summoner/flying_*.yml`) `summoned_pets` also takes `below_party`
+(every body's feet at least that far below the party's), `level_with_party` (within that height of them) and
+`on_floor` (within that height of the floor under the body).
+In co-op (`coop/net_summoner_*.yml`) a guest's step without `player` checks its own pets and their bodies in the
+host's world, and `summoned_pets` also takes `matches_host` (the guest's records as the host has them: order, Attack,
+Recall's cooldown, each pet's HP, ward and timers, each member's Spirit Link and summons' cooldowns, timers within
+`tolerance_seconds`, 1 by default), `bodies_linked` (each record knows its living body), `all_bodies` (living pet
+bodies of every player on the map), `summon_cooling` (the member's summon of the kind waits for its cooldown),
+`reserved_min` (spell points its pets hold, MAW), `frenzied` (the member's Feeding Frenzy runs in this game's records)
+and `numbers_as_own` (each pet's numbers are those this game works out from its summoner). `assert: {pet_looks:
+{appear_min, appear_max, fade_min, fade_max, death_min, ward_min, areas: {spell: min}, areas_max: {spell: max}, buffs:
+{spell: min}, report}}` counts the Summoners' looks this game's world played: summoning circles, fades, deaths, wards
+begun on a body, the Summoning spells' bursts (and the class abilities': Thunderclap's cone) and looks on pets by
+spell.
+
+`wait_until: {until: {<assert>}, timeout_runtime_seconds}` runs the game in quarter seconds until the assert holds (at
+most the timeout, 30 s by default), then checks it once more as an `assert` step: a wait for a condition instead of a
+fixed time (`summoner/pets_standard_party.yml`'s Defend fight, whose length the pets' numbers decide).
 
 ## A party down fails a playthrough step (D-82, 2026-11-21)
 
@@ -285,6 +334,8 @@ The local player is player 0; the console adds the others.
   again where the game can by itself (a scenario joins again with `coop_join`, which takes the seat as well), and
   `coop away` says what this game is away from, or how many seats a host keeps.
 - `coop chest <p> [show|take|close]` reports the chest that player has open, takes everything from it or closes it.
+- `coop petattack <p> <actor|last>` runs that player's pet Attack order on the host as its game would send it, even
+  one its game refuses, and fails when the host refuses it (`net_summoner_hud_live.yml`).
 - `coop vote <p> yes|no` answers a travel proposal, `coop vote force` forces it and `coop return <p>` brings a
   downed player back.
 - Steps for another player: `party_attack: {player}` (with `kill: true` the step ends on the kill and the target is

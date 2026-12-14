@@ -5,6 +5,7 @@
 #include "game/events/ScriptedEventProgram.h"
 #include "game/events/EventRuntime.h"
 #include "game/maps/MapDeltaData.h"
+#include "game/maps/MapStateCarryOver.h"
 #include "game/mm9/Mm9PositionedTransitionRuntime.h"
 #include "game/mm9/Mm9TeacherSchedule.h"
 #include "game/scene/IMapSceneRuntime.h"
@@ -51,6 +52,13 @@ public:
         // The map's layout this state belongs to (MapAssetInfo::layoutIdentity), stamped by GameSession when it is
         // captured; 0 in saves before version 160. Entering a map of another layout resets its state.
         uint64_t mapLayoutIdentity = 0;
+        DoomfallOptions doomfall;
+        // What a reset hands to the rebuilt map (devdocs/SAVED_MAP_STATE_IDENTITY.md), from version 214: the automap
+        // lines it revealed, by their end points (revealedIndoorOutlineKeys), and how many of its actors the map
+        // placed itself (the spawn points' follow), stamped by GameSession with the identity; unknown in older saves.
+        static constexpr uint32_t UnknownPlacedActorCount = 0xffffffffu;
+        std::vector<uint64_t> revealedOutlineKeys;
+        uint32_t placedActorCount = UnknownPlacedActorCount;
     };
 
     IndoorSceneRuntime(
@@ -81,7 +89,9 @@ public:
         const MapItemSourceData *pItemSourceData = nullptr,
         const Mm9MapTransitionTable *pMm9MapTransitionTable = nullptr,
         const Mm9TeacherScheduleTable *pMm9TeacherScheduleTable = nullptr,
-        const MergedNpcProfessionTable *pNpcProfessionTable = nullptr
+        const MergedNpcProfessionTable *pNpcProfessionTable = nullptr,
+        std::optional<uint32_t> visitSeed = std::nullopt,
+        const ActorBehaviorCatalog *pBehaviorCatalog = nullptr
     );
     IndoorSceneRuntime(
         const std::string &mapFileName,

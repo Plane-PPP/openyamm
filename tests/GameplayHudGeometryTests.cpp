@@ -6,11 +6,13 @@
 #include "game/ui/GameplayUiSkin.h"
 #include "game/ui/GameplayClock.h"
 #include "game/ui/GameplayPortraitGems.h"
+#include "game/ui/MinimapClusterLayout.h"
 #include "game/ui/RestHourglassAnimation.h"
 #include "game/ui/SoloHudLayout.h"
 #include "game/ui/UiLayoutManager.h"
 
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -36,7 +38,7 @@ GameplayResolvedHudLayoutElement resolveLayout(const UiLayoutManager &layouts, c
 {
     const std::unordered_map<std::string, float> none;
     const std::optional<GameplayResolvedHudLayoutElement> rect =
-        GameplayHudCommon::resolveHudLayoutElement(layouts, none, none, id, width, height, 0, 0);
+        GameplayHudCommon::resolveHudLayoutElement(layouts, none, none, {}, id, width, height, 0, 0);
     REQUIRE(rect);
     return *rect;
 }
@@ -377,7 +379,7 @@ TEST_CASE("Obsidian buffs sort all active effects by expiry with stable ties")
     party.restoreSnapshot(snapshot);
     const auto buffs = sortedGameplayBuffs(party);
     REQUIRE(buffs.size() == PartyBuffCount);
-    CHECK(buffs.front() == PartyBuffId::LavaWalk);
+    CHECK(buffs.front() == PartyBuffId::GuardianAngel);
     CHECK(buffs.back() == PartyBuffId::TorchLight);
     snapshot.partyBuffs[0].remainingSeconds = 1;
     snapshot.partyBuffs[1].remainingSeconds = 1;
@@ -399,7 +401,8 @@ TEST_CASE("Obsidian ordinary party buffs keep their panels or movement indicator
         snapshot.partyBuffs[i].remainingSeconds = 1;
         const GameplayBuffHudDefinition &definition = GameplayBuffHudDefinitions[i];
         if (i == size_t(PartyBuffId::Fly) || i == size_t(PartyBuffId::WaterWalk) || i == size_t(PartyBuffId::Levitate)
-            || i == size_t(PartyBuffId::FleetFoot) || i == size_t(PartyBuffId::LavaWalk))
+            || i == size_t(PartyBuffId::FleetFoot) || i == size_t(PartyBuffId::LavaWalk)
+            || i == size_t(PartyBuffId::GuardianAngel))
         {
             CHECK(definition.presentation == GameplayBuffPresentation::Movement);
             CHECK(gameplayBuffPanelLayoutId(definition.presentation) == nullptr);
@@ -416,7 +419,7 @@ TEST_CASE("Obsidian ordinary party buffs keep their panels or movement indicator
     CHECK(gameplayBuffPanelLayoutId(GameplayBuffPresentation::Special) == nullptr);
 }
 
-TEST_CASE("Obsidian movement indicators line up Fly, Levitate, Water Walk and Fleet Foot")
+TEST_CASE("Obsidian shows Guardian Angel beside the active movement indicators")
 {
     const auto buffs = [](const Party &party)
     {
@@ -439,9 +442,18 @@ TEST_CASE("Obsidian movement indicators line up Fly, Levitate, Water Walk and Fl
     snapshot.partyBuffs[size_t(PartyBuffId::Fly)].remainingSeconds = 60;
     snapshot.partyBuffs[size_t(PartyBuffId::WaterWalk)].spellId = spellIdValue(SpellId::WaterWalk);
     snapshot.partyBuffs[size_t(PartyBuffId::FleetFoot)].remainingSeconds = 60;
+    snapshot.partyBuffs[size_t(PartyBuffId::GuardianAngel)].remainingSeconds = 60;
     party.restoreSnapshot(snapshot);
     CHECK(buffs(party) == std::vector<PartyBuffId>{
-        PartyBuffId::Fly, PartyBuffId::Levitate, PartyBuffId::WaterWalk, PartyBuffId::FleetFoot});
+        PartyBuffId::Fly, PartyBuffId::Levitate, PartyBuffId::WaterWalk, PartyBuffId::FleetFoot,
+        PartyBuffId::GuardianAngel});
+    const GameplayMovementIndicator *pAngel = findGameplayMovementIndicator("OutdoorGuardianAngelBuffIcon");
+    REQUIRE(pAngel != nullptr);
+    CHECK(pAngel->buff == PartyBuffId::GuardianAngel);
+    CHECK(pAngel->pAnimation == nullptr);
+    snapshot.partyBuffs[size_t(PartyBuffId::GuardianAngel)].remainingSeconds = 0;
+    party.restoreSnapshot(snapshot);
+    CHECK_FALSE(pAngel->visible(party));
 }
 
 TEST_CASE("Obsidian vertical meters and damage trails remain anchored at the bottom")
@@ -474,6 +486,7 @@ TEST_CASE("Obsidian skull effects retain the legacy desktop spell meanings")
     CHECK(definition(PartyBuffId::WizardEye).pLayer == &GameplayBuffHudNearEye);
     CHECK(definition(PartyBuffId::FeatherFall).pLayer == &GameplayBuffHudClouds);
     CHECK(definition(PartyBuffId::Stoneskin).pLayer == &GameplayBuffHudStone);
+    CHECK(definition(PartyBuffId::GuardianAngel).pLayer == nullptr);
     CHECK(definition(PartyBuffId::DayOfGods).pLayer == &GameplayBuffHudHalo);
     CHECK(definition(PartyBuffId::ProtectionFromMagic).pLayer == &GameplayBuffHudGarland);
     CHECK(definition(PartyBuffId::Stoneskin).presentation == GameplayBuffPresentation::Skull);
@@ -590,5 +603,187 @@ TEST_CASE("Portrait counter gems hug the HP arc and stay on their own side of th
             CHECK_GT(inner, reach * 0.99f);
         }
         CHECK_GT(places.front().y, places.back().y);
+    }
+}
+
+TEST_CASE("HUD size groups scale their elements and children from the same corner and leave the screens alone")
+{
+    UiLayoutManager layouts;
+    REQUIRE(layouts.loadLayoutText("gameplay.yml", loadGameplayLayout("gameplay.yml")));
+    const std::unordered_map<std::string, float> none;
+    HudScaleFactors factors;
+    factors.factors[size_t(HudScaleGroup::Hud)] = 0.5f;
+    factors.factors[size_t(HudScaleGroup::Minimap)] = 1.5f;
+    factors.factors[size_t(HudScaleGroup::PartyBar)] = 0.75f;
+    const auto resolve = [&](const HudScaleFactors &with, const std::string &id)
+    {
+        const std::optional<GameplayResolvedHudLayoutElement> rect =
+            GameplayHudCommon::resolveHudLayoutElement(layouts, none, none, with, id, 1600, 900, 0, 0);
+        REQUIRE(rect);
+        return *rect;
+    };
+
+    // The minimap and the minimap inside it grow by half, still right-anchored at the same distance in their units.
+    const GameplayResolvedHudLayoutElement frame = resolve({}, "OutdoorMinimapFrame");
+    const GameplayResolvedHudLayoutElement bigFrame = resolve(factors, "OutdoorMinimapFrame");
+    CHECK(bigFrame.scale == doctest::Approx(frame.scale * 1.5f));
+    CHECK(bigFrame.width == doctest::Approx(frame.width * 1.5f));
+    CHECK(1600 - (bigFrame.x + bigFrame.width) == doctest::Approx((1600 - (frame.x + frame.width)) * 1.5f));
+    CHECK(resolve(factors, "OutdoorMinimap").width == doctest::Approx(resolve({}, "OutdoorMinimap").width * 1.5f));
+
+    // The party bar keeps its bottom edge; the top bar follows nothing but its own group (1 here).
+    const GameplayResolvedHudLayoutElement basebar = resolve(factors, "OutdoorGameplayBasebar");
+    CHECK(basebar.scale == doctest::Approx(resolve({}, "OutdoorGameplayBasebar").scale * 0.75f));
+    CHECK(basebar.y + basebar.height == doctest::Approx(900.0f));
+    CHECK(resolve(factors, "OutdoorTopBar").width == doctest::Approx(resolve({}, "OutdoorTopBar").width));
+    CHECK(resolve(factors, "CombatLogPanel").scale == doctest::Approx(resolve({}, "CombatLogPanel").scale * 0.5f));
+
+    // A child with its own scale limits (the status line over the party bar) keeps its group's size.
+    CHECK(resolve(factors, "OutdoorGameplayStatusBar").scale
+          == doctest::Approx(resolve({}, "OutdoorGameplayStatusBar").scale * 0.75f));
+
+    // The fullscreen screens' basebar is in no group.
+    CHECK(resolve(factors, "OutdoorBasebar").width == doctest::Approx(resolve({}, "OutdoorBasebar").width));
+}
+
+TEST_CASE("The minimap cluster's plate, studs, medallions and tags keep clear of each other and the zoom buttons")
+{
+    using MinimapCluster::Rect;
+    const auto overlaps = [](const Rect &a, const Rect &b)
+    {
+        return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    };
+    const auto circlesApart = [](const Rect &a, const Rect &b)
+    {
+        return std::hypot(a.centerX() - b.centerX(), a.centerY() - b.centerY()) >= (a.width + b.width) * 0.5f;
+    };
+    const Rect plate = MinimapCluster::ledger();
+    const float plateBottom = plate.y + plate.height;
+    // The zoom buttons (OutdoorMinimapZoomOut, OutdoorMinimapZoomIn in gameplay.yml) and their plates.
+    const Rect zoomOut = {9.336364f - 1.07f, 86 - 1.07f, 14.93f, 14.93f};
+    const Rect zoomIn = {103.836364f - 1.07f, 86 - 1.07f, 14.93f, 14.93f};
+
+    // The time sits centred over the map, the diamonds clear of it, gold and food clear of the diamonds.
+    const Rect time = MinimapCluster::timeSegment();
+    CHECK(time.centerX() == doctest::Approx(MinimapCluster::CenterX));
+    const float divider = MinimapCluster::LedgerDividerOffset - MinimapCluster::LedgerDividerSize * 0.5f;
+    CHECK(MinimapCluster::goldSegment().x + MinimapCluster::goldSegment().width
+        <= MinimapCluster::CenterX - divider - MinimapCluster::LedgerDividerSize);
+    CHECK(MinimapCluster::foodSegment().x >= MinimapCluster::CenterX + divider + MinimapCluster::LedgerDividerSize);
+    CHECK(MinimapCluster::goldSegment().x >= plate.x);
+    CHECK(MinimapCluster::foodSegment().x + MinimapCluster::foodSegment().width <= plate.x + plate.width);
+
+    for (size_t i = 0; i < MinimapCluster::CommandCount; ++i)
+    {
+        const Rect stud = MinimapCluster::commandStud(i);
+        CAPTURE(i);
+        CHECK(stud.y >= plateBottom);
+        CHECK(circlesApart(stud, zoomIn));
+        // Outside the map circle, clear of the next stud.
+        CHECK(std::hypot(stud.centerX() - MinimapCluster::CenterX, stud.centerY() - MinimapCluster::CenterY)
+            - stud.width * 0.5f >= MinimapCluster::MapRadius);
+        if (i + 1 < MinimapCluster::CommandCount)
+        {
+            CHECK(circlesApart(stud, MinimapCluster::commandStud(i + 1)));
+        }
+        const Rect icon = MinimapCluster::commandIcon(i);
+        CHECK(icon.centerX() == doctest::Approx(stud.centerX()));
+        CHECK(icon.centerY() == doctest::Approx(stud.centerY()));
+    }
+
+    // The full hit boxes on the lower arc stay separate even when some buttons are hidden.
+    for (size_t count = 1; count <= 3; ++count)
+    {
+        for (size_t slot = 0; slot < count; ++slot)
+        {
+            const Rect button = MinimapCluster::lowerButton(slot, count, 26.0f);
+            const Rect mirror = MinimapCluster::lowerButton(count - 1 - slot, count, 26.0f);
+            CHECK(button.centerX() + mirror.centerX() == doctest::Approx(2 * MinimapCluster::CenterX));
+            CHECK(button.centerY() == doctest::Approx(mirror.centerY()));
+            CHECK(std::hypot(button.centerX() - MinimapCluster::CenterX, button.centerY() - MinimapCluster::CenterY)
+                == doctest::Approx(MinimapCluster::MapRadius + 14.0f));
+            CHECK_FALSE(overlaps(button, zoomOut));
+            CHECK_FALSE(overlaps(button, zoomIn));
+            if (slot > 0)
+            {
+                CHECK(button.x + button.width <= MinimapCluster::lowerButton(slot - 1, count, 26.0f).x);
+            }
+        }
+    }
+
+    const Rect skull = MinimapCluster::skullMedallion();
+    const Rect hero = MinimapCluster::heroMedallion();
+    // The skull's top 2.5 units under the plate (the user asked for the medallions high up), the doll under it.
+    CHECK(skull.y - plateBottom == doctest::Approx(2.5f).epsilon(0.05));
+    CHECK(circlesApart(skull, hero));
+    CHECK(circlesApart(hero, zoomOut));
+    CHECK_FALSE(overlaps(MinimapCluster::medallionTag(skull), hero));
+    CHECK_FALSE(overlaps(MinimapCluster::medallionTag(hero), zoomOut));
+    CHECK(MinimapCluster::medallionTag(skull).y + MinimapCluster::medallionTag(skull).height <= hero.y);
+
+    // The movement indicators line up leftward from the plate, centred on it, without touching it.
+    const Rect first = MinimapCluster::movementIndicator(0);
+    const Rect second = MinimapCluster::movementIndicator(1);
+    CHECK(first.x + first.width <= plate.x);
+    CHECK(first.centerY() == doctest::Approx(plate.centerY()));
+    CHECK(second.x + second.width <= first.x);
+    CHECK_FALSE(overlaps(first, skull));
+}
+
+TEST_CASE("a texture's opaque bounds are measured once, in logical pixels, and kept on the texture")
+{
+    // 4 x 4 physical pixels with alpha in columns 1-2 of rows 1-3.
+    GameplayHudTextureData texture = {};
+    texture.physicalWidth = 4;
+    texture.physicalHeight = 4;
+    texture.bgraPixels.assign(4 * 4 * 4, 0);
+    for (int y = 1; y <= 3; ++y)
+    {
+        for (int x = 1; x <= 2; ++x)
+        {
+            texture.bgraPixels[size_t(y * 4 + x) * 4 + 3] = 255;
+        }
+    }
+
+    int width = 0;
+    int height = 0;
+    int minX = 0;
+    int minY = 0;
+    int maxX = 0;
+    int maxY = 0;
+
+    SUBCASE("x1")
+    {
+        texture.width = 4;
+        texture.height = 4;
+        REQUIRE(GameplayHudCommon::tryGetOpaqueHudTextureBounds(
+            texture, OpenYAMM::Engine::AssetScaleTier::X1, width, height, minX, minY, maxX, maxY));
+        CHECK(width == 4);
+        CHECK(height == 4);
+        CHECK(minX == 1);
+        CHECK(minY == 1);
+        CHECK(maxX == 2);
+        CHECK(maxY == 3);
+        REQUIRE(texture.opaqueBounds.has_value());
+
+        // The second call reads the kept bounds: a pixel changed behind them does not move them.
+        texture.bgraPixels[3] = 255;
+        REQUIRE(GameplayHudCommon::tryGetOpaqueHudTextureBounds(
+            texture, OpenYAMM::Engine::AssetScaleTier::X1, width, height, minX, minY, maxX, maxY));
+        CHECK(minX == 1);
+        CHECK(minY == 1);
+    }
+
+    SUBCASE("x2 halves the physical bounds")
+    {
+        texture.width = 2;
+        texture.height = 2;
+        REQUIRE(GameplayHudCommon::tryGetOpaqueHudTextureBounds(
+            texture, OpenYAMM::Engine::AssetScaleTier::X2, width, height, minX, minY, maxX, maxY));
+        CHECK(width == 2);
+        CHECK(minX == 0);
+        CHECK(minY == 0);
+        CHECK(maxX == 1);
+        CHECK(maxY == 1);
     }
 }

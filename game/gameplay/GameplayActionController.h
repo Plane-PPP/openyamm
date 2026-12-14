@@ -203,6 +203,10 @@ public:
         float talentFanArcRadians = 0.0f;
         // A talent's blow that makes the monster neither flinch nor stagger back (Sweeping Blows' extra blows).
         bool talentNoHitReaction = false;
+        // A Whirlwind spin's blow (ClassAbilities.h): a talent blow (talentBlow) struck whatever the recovery, without
+        // the swing's sound (the spin's whoosh plays) or recovery, the class's follow-ups or rage from the hit; its hit
+        // sound plays where it lands. It is a whole blow to the rules otherwise (its leech, its on-hit effects).
+        bool whirlwindSpin = false;
         // Chaining Arrows: every arrow of a bow shot leaps on from the monster it strikes to this many more, each
         // within chainRadius of the one before and struck at chainShare of its damage.
         uint8_t chainCount = 0;
@@ -260,7 +264,8 @@ public:
     // The spell the active member's battle orders cast on an Attack made now, as executePartyAttack walks them (whether
     // it finds a target is left to the cast); none when a blow, shot or talent order comes first, or the fallback.
     // config.useTalentOrder is only asked whether the talent is ready. A solo view model shows the cast from the press.
-    static std::optional<std::string> attackOrderSpell(const PartyAttackConfig &config);
+    static std::optional<std::string> attackOrderSpell(
+        const PartyAttackConfig &config, std::optional<size_t> &targetActorIndex);
     // The swing sound of the member's melee weapon at a point (a view model swing plays it as the swing starts).
     static void playMeleeSwingSound(GameplayScreenRuntime &runtime, const Character &attacker, const ItemTable *pItemTable,
                                     float x, float y, float z);

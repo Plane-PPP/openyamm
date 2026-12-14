@@ -4,6 +4,7 @@
 #include "engine/Localization.h"
 #include "game/content/ContentManifest.h"
 #include "game/content/RulesetOptions.h"
+#include "game/party/BattleOrders.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -56,7 +57,7 @@ struct RulesetPanelText
 //   file, where a number past the end adds rows); the column is a header name from headerRow or "#<index>". An
 //   optional `append` file adds whole rows in the table's own layout after the overrides, and an optional
 //   `appendColumns` file adds columns: its first row names them, each other row fills them for the base row of its
-//   key.
+//   key. With an `append` or `appendColumns` file, `path` (the overrides) may be left out.
 // - Replace: the patch file replaces the whole table.
 struct RulesetTableContribution
 {
@@ -129,6 +130,54 @@ struct RulesetDefinition
     std::vector<const RulesetTableContribution *> findTables(const std::string &tableVirtualPath) const;
 };
 
+// How the class view marks a class trait (ClassTraits.h): a rule, a bonus (a green star) or a malus (a red arrow).
+enum class ClassTraitKind
+{
+    Rule,
+    Bonus,
+    Malus,
+};
+
+// An engine/layers/<id>/layer.yml package. Tables use the ruleset patch format. The active ruleset applies first,
+// followed by the permanent layers (rulesetLayers), then the optional adventure scenario.
+struct LayerDefinition
+{
+    // One of a class's traits (`traits`): English with {placeholders} (ClassTraits.h), a rule, bonus or malus, for every
+    // ruleset or, with `ruleset`, only for that ruleset's games.
+    struct ClassTrait
+    {
+        std::string text;
+        ClassTraitKind kind = ClassTraitKind::Rule;
+        std::string rulesetId;
+    };
+
+    // A class the layer adds to character creation (`classes`): offered on every continent to every race that may be
+    // a `racesLike`. `traits`: the line's rules the class view lists (creation's Choose Class, the character
+    // screen's class view). A new character of the class starts without battle orders, as every class (the
+    // user, 2026-12-12).
+    struct OfferedClass
+    {
+        std::string className;
+        std::string racesLike;
+        std::vector<ClassTrait> traits;
+    };
+
+    std::string id;
+    std::string name;
+    std::string description;
+    // A patch whose path lies under rulesets/<ruleset id>/ applies only under that ruleset.
+    std::vector<RulesetTableContribution> tables;
+    std::vector<ContentIdRangeDefinition> idRanges;
+    // The class kinds the layer adds that follow another kind's promotion quests (`promotion_lines`: kind -> kind).
+    std::map<uint32_t, uint32_t> promotionLines;
+    std::vector<OfferedClass> classes;
+
+    // The contributions to an engine or world table that apply under the ruleset, in order.
+    std::vector<const RulesetTableContribution *> findTables(
+        const std::string &tableVirtualPath,
+        const std::string &rulesetId) const;
+};
+
 RulesetDefinition standardRulesetDefinition();
 // The folder holding the ruleset packages.
 inline constexpr const char *RulesetsRoot = "engine/rulesets";
@@ -143,6 +192,18 @@ std::optional<RulesetDefinition> parseRulesetDefinition(
 std::optional<RulesetDefinition> loadRulesetDefinition(
     const Engine::AssetFileSystem &assetFileSystem,
     const std::string &rulesetId,
+    std::string &errorMessage);
+// The folder holding the layer packages, and "engine/layers/<id>/", a layer's package root.
+inline constexpr const char *LayersRoot = "engine/layers";
+std::string layerPackageRoot(const std::string &layerId);
+std::optional<LayerDefinition> parseLayerDefinition(
+    const std::string &yamlText,
+    const std::string &expectedId,
+    std::string &errorMessage);
+// The mounted package of a known layer (rulesetLayers), or nullopt when it is unknown, missing or invalid.
+std::optional<LayerDefinition> loadLayerDefinition(
+    const Engine::AssetFileSystem &assetFileSystem,
+    const std::string &layerId,
     std::string &errorMessage);
 // Standard first, then every valid mounted ruleset package by id. False, with the reasons in errorMessage, when a
 // package was left out because it is invalid; `rulesets` still holds the valid ones.

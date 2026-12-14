@@ -106,6 +106,7 @@ TEST_CASE("gamepad settings are written only when changed and read back")
 
     settings.gamepad.lookSpeed = 70;
     settings.gamepad.invertLookY = true;
+    settings.gamepad.swapAb = true;
     settings.gamepad.prompts = "playstation";
     settings.gamepad.setBinding(KeyboardAction::Attack, {GamepadButton::RightTrigger, false});
     settings.gamepad.setBinding(KeyboardAction::CastReady, {});
@@ -132,9 +133,27 @@ TEST_CASE("gamepad settings are written only when changed and read back")
     CHECK(loaded->gamepad.lookSpeed == 70);
     CHECK(loaded->gamepad.prompts == "playstation");
     CHECK(loaded->gamepad.invertLookY);
+    CHECK(loaded->gamepad.swapAb);
     CHECK(loaded->gamepad.binding(KeyboardAction::Attack) == GamepadBinding{GamepadButton::RightTrigger, false});
     CHECK_FALSE(loaded->gamepad.binding(KeyboardAction::CastReady).bound());
     CHECK(loaded->gamepad.binding(KeyboardAction::Jump) == GamepadBinding{GamepadButton::B, false});
+}
+
+TEST_CASE("gamepad A/B swap trades the south and east buttons and the names follow")
+{
+    CHECK(swapFaceButtons(GamepadButton::A, false) == GamepadButton::A);
+    CHECK(swapFaceButtons(GamepadButton::A, true) == GamepadButton::B);
+    CHECK(swapFaceButtons(GamepadButton::B, true) == GamepadButton::A);
+    CHECK(swapFaceButtons(GamepadButton::X, true) == GamepadButton::X);
+    CHECK(swapFaceButtons(GamepadButton::LeftTrigger, true) == GamepadButton::LeftTrigger);
+
+    CHECK_FALSE(GameSettings::createDefault().gamepad.swapAb);
+    CHECK(gamepadButtonDisplayName(GamepadButton::A, GamepadStyle::Xbox) == "A");
+    CHECK(gamepadButtonDisplayName(GamepadButton::A, GamepadStyle::Xbox, true) == "B");
+    CHECK(gamepadButtonDisplayName(GamepadButton::B, GamepadStyle::Xbox, true) == "A");
+    CHECK(gamepadButtonDisplayName(GamepadButton::X, GamepadStyle::Xbox, true) == "X");
+    CHECK(gamepadButtonDisplayName(GamepadButton::A, GamepadStyle::Nintendo, true) == "A");
+    CHECK(gamepadBindingDisplayName({GamepadButton::B, true}, GamepadStyle::Xbox, true) == "Back + A");
 }
 
 TEST_CASE("gamepad Button names setting picks a pad family or follows the pad")
@@ -498,6 +517,18 @@ TEST_CASE("gamepad D-pad steps to the nearest target in its direction")
     CHECK((*step)[0] == doctest::Approx(110.0f));
 }
 
+TEST_CASE("gamepad D-pad starts from the smallest target under the pointer")
+{
+    // An item's point inside its bag's grid: the pointer is on the item, so right goes to the next item, not from the
+    // grid's middle.
+    const std::vector<GamepadNavigationTarget> bag =
+        {{0, 0, 400, 200}, {49, 49, 2, 2}, {149, 49, 2, 2}, {349, 149, 2, 2}};
+    const std::optional<std::array<float, 2>> step = gamepadNavigationStep(bag, 50, 50, GamepadNavigateRight);
+    REQUIRE(step.has_value());
+    CHECK((*step)[0] == doctest::Approx(150.0f));
+    CHECK((*step)[1] == doctest::Approx(50.0f));
+}
+
 TEST_CASE("gamepad sliders take the D-pad's left and right")
 {
     GamepadNavigationTargets targets;
@@ -505,4 +536,52 @@ TEST_CASE("gamepad sliders take the D-pad's left and right")
     targets.add(0, 40, 100, 20, true);
     CHECK_FALSE(targets.adjustableAt(50, 10));
     CHECK(targets.adjustableAt(50, 50));
+}
+
+TEST_CASE("gamepad right stick inspects and Pass moves to Back with it")
+{
+    const GamepadBindings bindings = createDefaultGamepadBindings();
+
+    CHECK(bindings[keyboardActionIndex(KeyboardAction::Inspect)] == GamepadBinding{GamepadButton::RightStick, false});
+    CHECK(bindings[keyboardActionIndex(KeyboardAction::Pass)] == GamepadBinding{GamepadButton::RightStick, true});
+    CHECK_FALSE(bindings[keyboardActionIndex(KeyboardAction::CenterView)].bound());
+}
+
+TEST_CASE("gamepad quick spells are on Back with the face buttons")
+{
+    const GamepadBindings bindings = createDefaultGamepadBindings();
+
+    CHECK(bindings[keyboardActionIndex(KeyboardAction::QuickSpell1)] == GamepadBinding{GamepadButton::A, true});
+    CHECK(bindings[keyboardActionIndex(KeyboardAction::QuickSpell2)] == GamepadBinding{GamepadButton::B, true});
+    CHECK(bindings[keyboardActionIndex(KeyboardAction::QuickSpell3)] == GamepadBinding{GamepadButton::X, true});
+    CHECK(bindings[keyboardActionIndex(KeyboardAction::QuickSpell4)] == GamepadBinding{GamepadButton::Y, true});
+
+    GamepadDriver pad;
+    pad.press(GamepadButton::Back);
+    pad.frame();
+    pad.press(GamepadButton::Y);
+    const GamepadFrameOutput output = pad.frame();
+
+    CHECK(held(output, KeyboardAction::QuickSpell4));
+    CHECK_FALSE(held(output, KeyboardAction::Cast));
+}
+
+TEST_CASE("gamepad D-pad held on a screen steps again after a delay")
+{
+    GamepadDriver pad;
+    pad.press(GamepadButton::DpadDown);
+    CHECK(pad.frame(false).navigation == GamepadNavigateDown);
+
+    // Held just under the delay: no second step.
+    CHECK(pad.frame(false, 0.3f).navigation == 0);
+    // Past it: a step, then quiet until the interval has passed.
+    CHECK(pad.frame(false, 0.15f).navigation == GamepadNavigateDown);
+    CHECK(pad.frame(false, 0.05f).navigation == 0);
+    CHECK(pad.frame(false, 0.2f).navigation == GamepadNavigateDown);
+
+    // Let go and press again: one step at once, as before.
+    pad.release(GamepadButton::DpadDown);
+    pad.frame(false);
+    pad.press(GamepadButton::DpadDown);
+    CHECK(pad.frame(false).navigation == GamepadNavigateDown);
 }

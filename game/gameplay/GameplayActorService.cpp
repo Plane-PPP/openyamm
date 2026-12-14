@@ -1,7 +1,9 @@
 #include "game/gameplay/GameplayActorService.h"
 
+#include "game/events/EventRuntime.h"
 #include "game/gameplay/PartyHostileAlert.h"
 #include "game/party/SpellIds.h"
+#include "game/rules/ArcaneSpellRules.h"
 #include "game/tables/MonsterTable.h"
 #include "game/tables/SpellTable.h"
 
@@ -276,6 +278,28 @@ GameplayActorService::DirectSpellImpactResult GameplayActorService::resolveDirec
         return result;
     }
 
+    // Arcane Magic's damage spells without a missile: Force Wave and Mana Storm in their cones, Spell Reaver's burst
+    // (their looks are the area's), Power Draw on its target.
+    // Sacrifice Ally's burst from its pet and the Jarl's Thunderclap in its cone are the area's look too; Thunder
+    // Rune's lightning jumps with the blow's look.
+    if (resolvedSpellId == SpellId::RingOfFire
+        || resolvedSpellId == SpellId::FingerOfDeath
+        || resolvedSpellId == SpellId::MoonRay
+        || resolvedSpellId == SpellId::ArcaneForceWave
+        || resolvedSpellId == SpellId::ArcaneManaStorm
+        || resolvedSpellId == SpellId::ArcaneSpellReaver
+        || resolvedSpellId == SpellId::ArcanePowerDraw
+        || resolvedSpellId == SpellId::SummonSacrificeAlly
+        || resolvedSpellId == SpellId::RunesThunderclap
+        || resolvedSpellId == SpellId::RunesThunderRune)
+    {
+        result.disposition = DirectSpellImpactDisposition::ApplyDamage;
+        result.visualKind = resolvedSpellId == SpellId::ArcanePowerDraw ? DirectSpellImpactVisualKind::ActorUpperBody
+                                                                       : DirectSpellImpactVisualKind::None;
+        result.damage = std::max(1, baseDamage);
+        return result;
+    }
+
     if (resolvedSpellId == SpellId::Inferno)
     {
         result.disposition = DirectSpellImpactDisposition::ApplyDamage;
@@ -411,6 +435,38 @@ GameplayActorService::SharedSpellEffectResult GameplayActorService::tryApplyShar
     if (!rulesetSeconds && damageType != CombatDamageType::Irresistible && spellResistance >= 200)
     {
         result.disposition = SharedSpellDisposition::Rejected;
+        return result;
+    }
+
+    // Arcane Silence, Mark and Cage (ArcaneSpellRules.h). Silence and Cage come with the rules' diminished hold.
+    if (isSpellId(spellId, SpellId::ArcaneSilence))
+    {
+        state.arcane.silenceRemainingSeconds = std::max(state.arcane.silenceRemainingSeconds,
+            rulesetSeconds.value_or(ArcaneSpell::silenceSeconds(skillMastery, skillLevel)));
+        result.disposition = SharedSpellDisposition::Applied;
+        return result;
+    }
+
+    if (isSpellId(spellId, SpellId::ArcaneMark))
+    {
+        // One mark per monster: a new one replaces the old, keeping the longer time.
+        state.arcane.markRemainingSeconds =
+            std::max(state.arcane.markRemainingSeconds, ArcaneSpell::markSeconds(skillLevel));
+        state.arcane.markDamagePercent = ArcaneSpell::markDamagePercent(skillMastery);
+        state.arcane.markJumps = skillMastery >= SkillMastery::Grandmaster;
+        result.disposition = SharedSpellDisposition::Applied;
+        return result;
+    }
+
+    if (isSpellId(spellId, SpellId::ArcaneCage))
+    {
+        // At most CageMaximumSeconds under every ruleset (MAW's row doubles for a party of one).
+        const float seconds = std::min(ArcaneSpell::CageMaximumSeconds,
+            rulesetSeconds.value_or(ArcaneSpell::cageSeconds(skillMastery, skillLevel)));
+        state.paralyzeRemainingSeconds = std::max(state.paralyzeRemainingSeconds, seconds);
+        state.arcane.cageRemainingSeconds = std::max(state.arcane.cageRemainingSeconds, seconds);
+        result.disposition = SharedSpellDisposition::Applied;
+        result.effectKind = SharedSpellEffectKind::Paralyze;
         return result;
     }
 
@@ -670,7 +726,91 @@ bool GameplayActorService::hasRunningSpellEffectTimer(const GameplayActorSpellEf
         || state.stoneskinRemainingSeconds > 0.0f
         || state.blessRemainingSeconds > 0.0f
         || state.fateRemainingSeconds > 0.0f
-        || state.heroismRemainingSeconds > 0.0f;
+        || state.heroismRemainingSeconds > 0.0f
+        || hasRunningArcaneTimer(state.arcane);
+}
+
+bool GameplayActorService::hasRunningArcaneTimer(const GameplayActorArcaneState &state)
+{
+    return state.silenceRemainingSeconds > 0.0f
+        || state.markRemainingSeconds > 0.0f
+        || state.reaverRemainingSeconds > 0.0f
+        || state.cageRemainingSeconds > 0.0f
+        || state.rootRemainingSeconds > 0.0f
+        || state.tauntRemainingSeconds > 0.0f;
+}
+
+ArcaneHitModifiers GameplayActorService::arcaneHitModifiers(const GameplayActorArcaneState &state)
+{
+    ArcaneHitModifiers modifiers = {};
+    modifiers.spellDamageTakenPercent = state.markRemainingSeconds > 0.0f ? state.markDamagePercent : 0;
+    modifiers.magicResistancesHalved = state.reaverRemainingSeconds > 0.0f;
+    return modifiers;
+}
+
+bool GameplayActorService::applyArcaneEffect(
+    GameplayActorSpellEffectState &state,
+    const GameplayActorArcaneEffect &effect)
+{
+    GameplayActorArcaneState &arcane = state.arcane;
+
+    switch (effect.kind)
+    {
+        case GameplayActorArcaneEffectKind::Mark:
+            arcane.markRemainingSeconds = std::max(arcane.markRemainingSeconds, effect.seconds);
+            arcane.markDamagePercent = effect.percent;
+            arcane.markJumps = effect.jumps;
+            return arcane.markRemainingSeconds > 0.0f;
+        case GameplayActorArcaneEffectKind::Reaver:
+            if (effect.stripBuffs)
+            {
+                clearSpellBuffs(state);
+            }
+
+            arcane.reaverRemainingSeconds = std::max(arcane.reaverRemainingSeconds, effect.seconds);
+            return arcane.reaverRemainingSeconds > 0.0f;
+        case GameplayActorArcaneEffectKind::PowerDrawn:
+            arcane.powerDrawn = true;
+            return true;
+        case GameplayActorArcaneEffectKind::Root:
+            arcane.rootRemainingSeconds = std::max(arcane.rootRemainingSeconds, effect.seconds);
+            return arcane.rootRemainingSeconds > 0.0f;
+        case GameplayActorArcaneEffectKind::TimeStop:
+            arcane.timeStopRemainingSeconds = std::max(arcane.timeStopRemainingSeconds, effect.seconds);
+            return arcane.timeStopRemainingSeconds > 0.0f;
+        case GameplayActorArcaneEffectKind::Taunt:
+            if (effect.sourceActorId == 0 || effect.seconds <= 0.0f)
+            {
+                return false;
+            }
+
+            arcane.tauntRemainingSeconds = effect.seconds;
+            arcane.tauntActorId = effect.sourceActorId;
+            return true;
+    }
+
+    return false;
+}
+
+void GameplayActorService::clearSpellBuffs(GameplayActorSpellEffectState &state)
+{
+    state.dayOfProtectionRemainingSeconds = 0.0f;
+    state.dayOfProtectionPower = 0;
+    state.hourOfPowerRemainingSeconds = 0.0f;
+    state.hourOfPowerPower = 0;
+    state.painReflectionRemainingSeconds = 0.0f;
+    state.hammerhandsRemainingSeconds = 0.0f;
+    state.hammerhandsPower = 0;
+    state.hasteRemainingSeconds = 0.0f;
+    state.shieldRemainingSeconds = 0.0f;
+    state.stoneskinRemainingSeconds = 0.0f;
+    state.stoneskinPower = 0;
+    state.blessRemainingSeconds = 0.0f;
+    state.blessPower = 0;
+    state.fateRemainingSeconds = 0.0f;
+    state.fatePower = 0;
+    state.heroismRemainingSeconds = 0.0f;
+    state.heroismPower = 0;
 }
 
 void GameplayActorService::updateSpellEffectTimers(
@@ -706,6 +846,30 @@ void GameplayActorService::updateSpellEffectTimers(
     state.blessRemainingSeconds = std::max(0.0f, state.blessRemainingSeconds - deltaSeconds);
     state.fateRemainingSeconds = std::max(0.0f, state.fateRemainingSeconds - deltaSeconds);
     state.heroismRemainingSeconds = std::max(0.0f, state.heroismRemainingSeconds - deltaSeconds);
+    GameplayActorArcaneState &arcane = state.arcane;
+    arcane.silenceRemainingSeconds = std::max(0.0f, arcane.silenceRemainingSeconds - deltaSeconds);
+    arcane.markRemainingSeconds = std::max(0.0f, arcane.markRemainingSeconds - deltaSeconds);
+    arcane.reaverRemainingSeconds = std::max(0.0f, arcane.reaverRemainingSeconds - deltaSeconds);
+    arcane.cageRemainingSeconds = std::max(0.0f, arcane.cageRemainingSeconds - deltaSeconds);
+    arcane.rootRemainingSeconds = std::max(0.0f, arcane.rootRemainingSeconds - deltaSeconds);
+    arcane.tauntRemainingSeconds = std::max(0.0f, arcane.tauntRemainingSeconds - deltaSeconds);
+
+    if (arcane.tauntRemainingSeconds <= 0.0f)
+    {
+        arcane.tauntActorId = 0;
+    }
+
+    if (arcane.markRemainingSeconds <= 0.0f)
+    {
+        arcane.markDamagePercent = 0;
+        arcane.markJumps = false;
+    }
+
+    // The cage ends with the hold it marks (Dispel Magic, Cure Paralysis, a paralysis that ran out).
+    if (state.paralyzeRemainingSeconds <= 0.0f)
+    {
+        arcane.cageRemainingSeconds = 0.0f;
+    }
 
     if (state.slowRemainingSeconds <= 0.0f)
     {
@@ -1042,6 +1206,13 @@ GameplayActorTargetPolicyResult GameplayActorService::resolveTargetPolicy(
     const std::unordered_map<uint32_t, int32_t> *pRelationOverrides,
     bool allowStrikeBack) const
 {
+    // A Summoner's pet stands with the party, whatever the factions of its own monster row and the map's relation rows
+    // (devdocs/hotn/CLASSES.md "Monsters and pets").
+    if (actor.petKind != SummonedPetKind::None || target.petKind != SummonedPetKind::None)
+    {
+        return resolvePetTargetPolicy(actor, target);
+    }
+
     // A monster hit by another fights it back at long range, whatever their factions (MM6-MM8 lastCharacterIdToHit;
     // OE Actor::FindClosestActor): how Evenmorn's gargoyles answer the ghosts. Only while that attacker is still its
     // enemy in its own right (faction, a map's relation row, Berserk, the party's side): the grudge ends with the
@@ -1084,6 +1255,15 @@ GameplayActorTargetPolicyResult GameplayActorService::resolveTargetPolicy(
 
     if (overrideIterator == pRelationOverrides->end())
     {
+        // A guard assignment follows live allegiance, including quest changes and the party angering the town.
+        if (!result.canTarget && !actor.hostileToParty && target.hostileToParty
+            && target.group != 0 && target.group != actor.group && !isPartyControlledActor(target.controlMode)
+            && guardEnemyGroup(*pRelationOverrides, actor.group) == target.group)
+        {
+            result.canTarget = true;
+            result.relationToTarget = 1;
+            result.engagementRange = HostilityCloseRange;
+        }
         return result;
     }
 
@@ -1165,6 +1345,44 @@ GameplayActorTargetPolicyResult GameplayActorService::resolveFactionTargetPolicy
     return result;
 }
 
+GameplayActorTargetPolicyResult GameplayActorService::resolvePetTargetPolicy(
+    const GameplayActorTargetPolicyState &actor,
+    const GameplayActorTargetPolicyState &target) const
+{
+    // A pet fights what is hostile to the party (and no one's pet or summon); a monster fights a pet as it fights the
+    // party: when hostile to it (or berserk), never by a faction of the pet's row (a town's peasants and guards hate
+    // the Devil's row), and never while it serves the party itself. Both worlds alike (indoors a summon's row hides
+    // behind its ally type, outdoors it does not).
+    GameplayActorTargetPolicyResult result = {};
+    const bool canTarget = actor.petKind != SummonedPetKind::None
+        ? target.petKind == SummonedPetKind::None && target.hostileToParty
+            && !isPartyControlledActor(target.controlMode)
+        : !isPartyControlledActor(actor.controlMode)
+            && (actor.hostileToParty || actor.controlMode == GameplayActorControlMode::Berserk)
+            && actorCanEngageActorTarget(m_pMonsterTable, actor, target);
+
+    if (canTarget)
+    {
+        result.canTarget = true;
+        result.relationToTarget = 4;
+        result.engagementRange = HostilityLongRange;
+    }
+
+    return result;
+}
+
+int GameplayActorService::actorAttackLevel(const EventRuntimeState *pEvents, uint32_t group, uint32_t targetGroup,
+    int baseLevel, int resolvedLevel)
+{
+    // Guards use the garrison level cap for accuracy against their assigned enemy.
+    if (pEvents && targetGroup && resolvedLevel > 0 && resolvedLevel < baseLevel
+        && guardEnemyGroup(pEvents->monsterRelationOverrides, group) == targetGroup)
+    {
+        return resolvedLevel;
+    }
+    return baseLevel;
+}
+
 bool GameplayActorService::clearSpellEffects(
     GameplayActorSpellEffectState &state,
     bool defaultHostileToParty) const
@@ -1193,11 +1411,19 @@ bool GameplayActorService::clearSpellEffects(
         || state.blessRemainingSeconds > 0.0f
         || state.fateRemainingSeconds > 0.0f
         || state.heroismRemainingSeconds > 0.0f
+        || hasRunningArcaneTimer(state.arcane)
         || state.slowMoveMultiplier != 1.0f
         || state.slowRecoveryMultiplier != 1.0f
         || state.shrinkDamageMultiplier != 1.0f
         || state.shrinkArmorClassMultiplier != 1.0f;
 
+    // Every Arcane debuff ends with the others; Power Draw's refund stays spent and a Time Stop keeps its hold (the
+    // world ends it).
+    const bool powerDrawn = state.arcane.powerDrawn;
+    const float timeStopSeconds = state.arcane.timeStopRemainingSeconds;
+    state.arcane = {};
+    state.arcane.powerDrawn = powerDrawn;
+    state.arcane.timeStopRemainingSeconds = timeStopSeconds;
     state.slowRemainingSeconds = 0.0f;
     state.slowMoveMultiplier = 1.0f;
     state.slowRecoveryMultiplier = 1.0f;

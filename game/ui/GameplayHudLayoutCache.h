@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/ui/GameplayBuffHud.h"
 #include "game/ui/UiLayoutManager.h"
 
 #include <initializer_list>
@@ -18,11 +19,14 @@ enum class GameplayHudLayoutMode
 struct GameplayHudLayoutEntry
 {
     const UiLayoutManager::LayoutElement *pLayout = nullptr;
+    const GameplayMovementIndicator *pIndicator = nullptr;
     std::string normalizedRoleId;
     bool overlay = false;
     bool standard = false;
     bool widescreen = false;
     bool followerPanel = false;
+    // OutdoorTopBar or inside it: a solo run's top bar; off a solo run the minimap cluster draws its parts.
+    bool topBar = false;
 
     bool visibleIn(GameplayHudLayoutMode layout, bool followerPanelOpen) const
     {
@@ -62,6 +66,7 @@ public:
             }
             GameplayHudLayoutEntry entry;
             entry.pLayout = pLayout;
+            entry.pIndicator = findGameplayMovementIndicator(pLayout->id);
             entry.normalizedRoleId = pLayout->normalizedId;
             constexpr std::string_view standardPrefix = "outdoorstandard";
             if (entry.normalizedRoleId.starts_with(standardPrefix))
@@ -71,11 +76,10 @@ public:
             entry.overlay = descendantOfAny(manager, *pLayout, {"outdoorbasebar"});
             entry.standard = descendantOfAny(manager, *pLayout, {"outdoorstandardbasebar", "outdoorstandardtopbar"});
             entry.followerPanel = descendantOfAny(manager, *pLayout, {"outdoorfollowerpanel"});
-            entry.widescreen = entry.followerPanel || descendantOfAny(manager, *pLayout, {
+            entry.topBar = descendantOfAny(manager, *pLayout, {"outdoortopbar"});
+            entry.widescreen = entry.followerPanel || entry.pIndicator || descendantOfAny(manager, *pLayout, {
                 "outdoorfollowertoggle", "outdoorgameplaybasebar", "outdoortopbar", "outdooroptionsbar", "outdoorgoldbar",
-                "outdoorfoodrestbar", "outdoorflybufficon", "outdoorlevitatebufficon",
-                "outdoorwaterwalkbufficon", "outdoorfleetfootbufficon", "outdoorlavawalkbufficon",
-                "outdoorbuffbodypanel", "outdoorbuffskullpanel",
+                "outdoorfoodrestbar", "outdoorbuffbodypanel", "outdoorbuffskullpanel",
                 "outdoorminimapframe", "outdoormobileactionpanel", "outdoormobileflightpanel",
                 "outdoormobilesystempanel", "outdoormobilebuttonquickcast",
                 "outdoormobilemovementzone"});
@@ -126,6 +130,8 @@ private:
             || normalizedLayoutId == "outdoorgameplaybasebar_ornleft2"
             || normalizedLayoutId == "outdoorgameplaybasebar_ornright1"
             || normalizedLayoutId == "outdoorgameplaybasebar_ornright2"
+            // The clock's plate: a solo run's on the minimap's lower rim, else the minimap cluster's ledger.
+            || normalizedLayoutId == "obsidianminimapclockplate"
             || normalizedLayoutId == "outdoormobileinspectbutton"
             || normalizedLayoutId == "outdoormobileoverlayinspectbutton"
             || normalizedLayoutId == "outdoormobileinspectbuttonicon"

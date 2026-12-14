@@ -32,7 +32,8 @@ struct NewGameScreenTestAccess
             screen.selectContinent(continent.key);
             const uint32_t clericClassId = continent.key == "jadame" ? 5 : 4;
             const uint32_t mageClassId = continent.key == "jadame" || continent.key == "between_time" ? 44 : 42;
-            const std::vector<uint32_t> humanClassIds = {0, clericClassId, 12, 16, 22, 26, 30, 34, mageClassId};
+            const std::vector<uint32_t> humanClassIds = {
+                0, clericClassId, 12, 16, 22, 26, 30, 34, mageClassId, 65, 68, 71, 74};
             std::vector<uint32_t> characterIds;
             std::vector<size_t> dragonIndices;
             bool foundHuman = false;
@@ -161,6 +162,29 @@ struct NewGameScreenTestAccess
         return screen.continentOffered(key);
     }
 
+    static void chooseRiseOfBaaAndDoomfall(NewGameScreen &screen)
+    {
+        screen.loadRulesets();
+        const auto maw = std::find_if(screen.m_rulesets.begin(), screen.m_rulesets.end(),
+            [](const RulesetDefinition &ruleset) { return ruleset.id == MawRulesetId; });
+        REQUIRE(maw != screen.m_rulesets.end());
+        CHECK(screen.m_ruleset.options.scenario == AdventureScenario::Original);
+        screen.m_ruleset.options.scenario = AdventureScenario::RiseOfBaa;
+        screen.m_ruleset.options.doomfall.difficulty = 4;
+        screen.switchRuleset(*maw);
+        CHECK(screen.m_ruleset.options.scenario == AdventureScenario::RiseOfBaa);
+        CHECK(screen.m_ruleset.options.doomfall.difficulty == 4);
+        screen.m_ruleset.options.difficulty = RulesetDifficulty::Hell;
+        screen.m_ruleset.options.doomfall.density = 3;
+        screen.m_ruleset.options.doomfall.bosses = 2;
+        screen.m_ruleset.options.doomfall.densityRewards = false;
+        CHECK(maw->offers(screen.m_ruleset.options));
+        screen.switchRuleset(standardRulesetDefinition());
+        CHECK(standardRulesetDefinition().offers(screen.m_ruleset.options));
+        screen.selectContinent("antagarich");
+        screen.confirmCreation();
+    }
+
     static size_t candidateCountFor(NewGameScreen &screen, const std::string &key)
     {
         screen.selectContinent(key);
@@ -250,6 +274,34 @@ TEST_CASE("Lethal Strike new game creation adds innate skill beyond chosen skill
     NewGameScreenTestAccess::checkInnateLethalStrike(screen);
 }
 
+TEST_CASE("Rise of Baa and Doomfall follow new-game ruleset switches while MAW difficulty stays with MAW")
+{
+    using namespace OpenYAMM::Game;
+    const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
+    OpenYAMM::Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(sourceRoot, sourceRoot / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1, "mm6"));
+    GameDataLoader loader;
+    REQUIRE(loader.loadForHeadlessGameplay(assets));
+    GameDataRepository data;
+    data.bind(loader);
+    RulesetSelection activated;
+    RulesetSelection created;
+    NewGameScreen screen(assets, nullptr, data, false, false, true,
+        [&](const std::vector<Character> &, const NewGameOptions &options) { created = options.ruleset; },
+        [&](const RulesetSelection &selection, std::string &)
+        {
+            activated = selection;
+            return true;
+        }, {});
+    NewGameScreenTestAccess::chooseRiseOfBaaAndDoomfall(screen);
+    CHECK(created.isStandard());
+    CHECK(created.options.scenario == AdventureScenario::RiseOfBaa);
+    CHECK(activated == created);
+    CHECK(created.options.difficulty == standardRulesetDefinition().defaultOptions().difficulty);
+    const DoomfallOptions expected{4, 3, 2, false};
+    CHECK(created.options.doomfall == expected);
+}
+
 TEST_CASE("party creation sheet adds, removes and edits adventurers")
 {
     using namespace OpenYAMM::Game;
@@ -262,6 +314,30 @@ TEST_CASE("party creation sheet adds, removes and edits adventurers")
     data.bind(loader);
     NewGameScreen screen(assets, nullptr, data, false, false, false, {}, {}, {});
     NewGameScreenTestAccess::checkPartySheet(screen);
+}
+
+// MMerge put MM7's four elf faces and its humans 3 and 6 into MM8's portrait numbering (pc31-pc36); the portrait
+// picker's world filter must still show them under Antagarich (GitHub issue 90).
+TEST_CASE("MM7's elf portraits and its humans added by MMerge belong to Antagarich")
+{
+    using namespace OpenYAMM::Game;
+    const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
+    OpenYAMM::Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(sourceRoot, sourceRoot / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1, "mm6"));
+    GameDataLoader loader;
+    REQUIRE(loader.loadForHeadlessGameplay(assets));
+    GameDataRepository data;
+    data.bind(loader);
+    constexpr int32_t ElfRaceId = 7;
+
+    // Portraits 32-35 are the elves, 36 and 37 the humans.
+    for (uint32_t characterId = 32; characterId <= 37; ++characterId)
+    {
+        const CharacterDollEntry *pEntry = data.characterDollTable().getCharacter(characterId);
+        REQUIRE(pEntry != nullptr);
+        CHECK_MESSAGE(pEntry->worldId == "mm7", "portrait ", characterId);
+        CHECK_EQ(pEntry->raceId == ElfRaceId, characterId <= 35);
+    }
 }
 
 // A mounted world's continent with a card (devdocs/xeen/lanes/TABLES.md, new-game continents): on the screen and

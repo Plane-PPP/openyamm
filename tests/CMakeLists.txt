@@ -116,6 +116,7 @@ add_executable(openyamm_unit_tests
     GlUniformCacheTests.cpp
     HudDrawListTests.cpp
     HudReadingTests.cpp
+    PetHudLayoutTests.cpp
     ../game/ui/HudDrawList.cpp
     AwardRuntimeTests.cpp
     GameplayProjectileServiceTests.cpp
@@ -173,6 +174,7 @@ add_executable(openyamm_unit_tests
     Mm9SkillTrainerTests.cpp
     Mm9TransportRouteTests.cpp
     Mm9QuestMarkerTests.cpp
+    QuestHandInMarkerTests.cpp
     MapItemSourceTests.cpp
     DecorationModelPlacementTests.cpp
     TalkPortraitTests.cpp
@@ -198,6 +200,23 @@ add_executable(openyamm_unit_tests
     WaterRenderingTests.cpp
     PartyRegressionTests.cpp
     TechnologySkillTests.cpp
+    ArcaneSchoolTests.cpp
+    SummonerLayerTests.cpp
+    AdvancedClassesLayerTests.cpp
+    AdvancedClassesPromotionTests.cpp
+    ClassInfoTests.cpp
+    ClassResourcesTests.cpp
+    ClassAbilitiesTests.cpp
+    ClassWeaponsTests.cpp
+    MarksmanDamageTests.cpp
+    SummonerPetTests.cpp
+    SchoolEnchantTests.cpp
+    SummonerSpellTests.cpp
+    SummonerPetLooksTests.cpp
+    SummonerCommandTests.cpp
+    SummonerFlyingTests.cpp
+    ArcaneSpellTests.cpp
+    TimeStopScreenEffectTests.cpp
     ImplantTests.cpp
     PathMapTests.cpp
     PathPlannerTests.cpp
@@ -292,6 +311,7 @@ add_executable(openyamm_unit_tests
     ../game/content/DungeonRun.cpp
     ../game/content/RulesetDefinition.cpp
     ../game/content/RulesetOptions.cpp
+    ../game/coop/CoopCharacter.cpp
     ../game/data/ActorNameResolver.cpp
     ../game/data/GameDataLoader.cpp
     ../game/debug/GameplayDebugTrace.cpp
@@ -311,6 +331,12 @@ add_executable(openyamm_unit_tests
     ../game/gameplay/ActorBehaviorRuntime.cpp
     ../game/gameplay/GameplayActorAiSystem.cpp
     ../game/gameplay/ScriptedActorMoves.cpp
+    ../game/gameplay/SummonerPetRules.cpp
+    ../game/gameplay/SummonerPetRuntime.cpp
+    ../game/gameplay/SummoningSpellCasts.cpp
+    ../game/gameplay/ClassAbilityCasts.cpp
+    ../game/gameplay/ClassAbilityLooks.cpp
+    ../game/gameplay/SummonerPetLooks.cpp
     ../game/gameplay/Mm9ActorRules.cpp
     ../game/gameplay/GameplayActorHitFeedback.cpp
     ../game/gameplay/GameplayActorShields.cpp
@@ -345,6 +371,8 @@ add_executable(openyamm_unit_tests
     ../game/gameplay/JournalQuestRuntime.cpp
     ../game/gameplay/MasteryTeacherDialog.cpp
     ../game/gameplay/TrainerDirectory.cpp
+    ../game/gameplay/HouseDoors.cpp
+    ../game/gameplay/QuestHandInMarkers.cpp
     ../game/gameplay/NpcFollowerRuntime.cpp
     ../game/gameplay/ReputationRuntime.cpp
     ../game/gameplay/StealingRuntime.cpp
@@ -355,6 +383,7 @@ add_executable(openyamm_unit_tests
     ../game/gameplay/TravelRuntime.cpp
     ../game/gameplay/CorpseLootRuntime.cpp
     ../game/gameplay/GameplayLootFilter.cpp
+    ../game/gameplay/ArcaneWorldEffects.cpp
     ../game/gameplay/MonsterDeathExplosion.cpp
     ../game/gameplay/SavePreviewImage.cpp
     ../game/maps/MapAssetLoader.cpp
@@ -363,6 +392,7 @@ add_executable(openyamm_unit_tests
     ../game/maps/DecorationModelManifest.cpp
     ../game/maps/MapDecorationTextures.cpp
     ../game/maps/MapLayoutIdentity.cpp
+    ../game/maps/MapStateCarryOver.cpp
     ../game/maps/SaveGame.cpp
     ../game/indoor/IndoorTerrainSurface.cpp
     ../game/render/TerrainMaterialConfig.cpp
@@ -374,6 +404,8 @@ add_executable(openyamm_unit_tests
     ../game/indoor/IndoorLightReach.cpp
     ../game/indoor/IndoorPortalVisibility.cpp
     ../game/fx/ParticleRecipes.cpp
+    ../game/fx/SpellGeometry.cpp
+    ../game/fx/TimeStopScreenEffect.cpp
     ../game/fx/ProjectileEffectBindings.cpp
     ../game/fx/ProjectileModelBindings.cpp
     ../game/tables/ItemModelBindings.cpp
@@ -399,6 +431,8 @@ add_executable(openyamm_unit_tests
     ../game/items/ItemRuntime.cpp
     ../game/items/WorldItemShape.cpp
     ../game/party/Party.cpp
+    ../game/party/SpellCooldowns.cpp
+    ../game/party/SummonerPets.cpp
     ../game/party/CampaignState.cpp
     ../game/party/BattleOrders.cpp
     ../game/party/PlaythroughNames.cpp
@@ -433,7 +467,11 @@ add_executable(openyamm_unit_tests
     ../game/tables/WebOfWorldsTable.cpp
     ../game/tables/MapEntranceTable.cpp
     ../game/tables/PotionEffectTable.cpp
+    ../game/rules/BossAffixes.cpp
+    ../game/rules/BossRuntime.cpp
     ../game/rules/CombatRules.cpp
+    ../game/rules/ArcaneSpellRules.cpp
+    ../game/rules/SummoningSpellRules.cpp
     ../game/rules/CrowdControlDiminishing.cpp
     ../game/rules/ExperienceRules.cpp
     ../game/rules/GameRules.cpp
@@ -477,6 +515,10 @@ add_executable(openyamm_unit_tests
     ../game/rules/maw/MawTexts.cpp
     ../game/rules/maw/MawTrainerHints.cpp
     ../game/rules/RandomStreams.cpp
+    ../game/rules/ClassResources.cpp
+    ../game/rules/ClassAbilities.cpp
+    ../game/rules/ClassWeapons.cpp
+    ../game/rules/ClassTraits.cpp
     ../game/rules/ClassRules.cpp
     ../game/rules/CraftingRules.cpp
     ../game/rules/PotionRules.cpp
@@ -523,6 +565,7 @@ add_executable(openyamm_unit_tests
     ../game/ui/SpellbookUiLayout.cpp
     ../game/ui/UiLayoutManager.cpp
     ../game/ui/GameplayHudCommon.cpp
+    ../game/ui/GameplayClassInfoHeader.cpp
     ../game/ui/GameplayMm9TalkBarScroll.cpp
     ../game/outdoor/OutdoorMeadow.cpp
     ../game/outdoor/OutdoorLightingRuntime.cpp
@@ -624,11 +667,14 @@ add_executable(openyamm_runtime_tests
     IndoorDecorationInteractionTests.cpp
     OutdoorLightingProbeRuntimeTests.cpp
     OutdoorEventSpellProjectileTests.cpp
+    QuestMarkerDoorRuntimeTests.cpp
     OutdoorClassicMechanismTests.cpp
     MawSync37601b87SpellRuntimeTests.cpp
     MawSync37601b87RepairIdentifyRuntimeTests.cpp
     MawSync37601b87SpellstrikeRuntimeTests.cpp
+    HeldHourRuntimeTests.cpp
     MonsterModifierWorldTests.cpp
+    BarbarianSoloPageWorldTests.cpp
     StealingInputRuntimeTests.cpp
     HoverReachTests.cpp
     MapStateResetRuntimeTests.cpp

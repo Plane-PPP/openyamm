@@ -43,6 +43,7 @@ CampaignState::Snapshot CampaignState::snapshot() const
     snapshot.npcItemOverrides = m_npcItemOverrides;
     snapshot.unavailableNpcIds = m_unavailableNpcIds;
     snapshot.questPouch = m_questPouch;
+    snapshot.lastTemple = m_lastTemple;
 
     for (const auto &[houseId, state] : m_houseStockStates)
     {
@@ -74,6 +75,7 @@ void CampaignState::restoreSnapshot(const Snapshot &snapshot)
     m_npcItemOverrides = snapshot.npcItemOverrides;
     m_unavailableNpcIds = snapshot.unavailableNpcIds;
     m_questPouch = snapshot.questPouch;
+    m_lastTemple = snapshot.lastTemple;
     m_houseStockStates.clear();
 
     for (const HouseStockState &state : snapshot.houseStockStates)
@@ -102,6 +104,7 @@ void CampaignState::resetForNewParty()
     m_npcItemOverrides.clear();
     m_unavailableNpcIds.clear();
     m_questPouch.clear();
+    m_lastTemple.reset();
     m_houseStockStates.clear();
     ++m_questRevision;
 }
@@ -317,6 +320,7 @@ void CampaignState::applyNpcStateTo(EventRuntimeState &runtimeState) const
 void CampaignState::setNpcTopicOverride(uint32_t npcId, uint32_t topicSlotIndex, uint32_t topicId)
 {
     m_npcTopicOverrides[npcId][topicSlotIndex] = topicId;
+    ++m_questRevision;
 }
 
 void CampaignState::setNpcGroupNews(uint32_t groupId, uint32_t newsId)
@@ -333,11 +337,15 @@ void CampaignState::setNpcGreetingOverride(uint32_t npcId, uint32_t greetingId)
 void CampaignState::setNpcHouseOverride(uint32_t npcId, uint32_t houseId)
 {
     m_npcHouseOverrides[npcId] = houseId;
+    ++m_questRevision;
 }
 
 void CampaignState::clearNpcHouseOverride(uint32_t npcId)
 {
-    m_npcHouseOverrides.erase(npcId);
+    if (m_npcHouseOverrides.erase(npcId) != 0)
+    {
+        ++m_questRevision;
+    }
 }
 
 void CampaignState::setNpcItemOverride(uint32_t npcId, uint32_t itemId)
@@ -347,13 +355,11 @@ void CampaignState::setNpcItemOverride(uint32_t npcId, uint32_t itemId)
 
 void CampaignState::setNpcUnavailable(uint32_t npcId, bool unavailable)
 {
-    if (unavailable)
+    const bool changed = unavailable ? m_unavailableNpcIds.insert(npcId).second : m_unavailableNpcIds.erase(npcId) != 0;
+
+    if (changed)
     {
-        m_unavailableNpcIds.insert(npcId);
-    }
-    else
-    {
-        m_unavailableNpcIds.erase(npcId);
+        ++m_questRevision;
     }
 }
 
@@ -386,6 +392,16 @@ void CampaignState::setContinentReputation(uint32_t continentId, int32_t value)
     }
 
     m_continentReputations[continentId] = clampReputation(value);
+}
+
+const std::optional<CampaignState::TempleVisit> &CampaignState::lastTemple() const
+{
+    return m_lastTemple;
+}
+
+void CampaignState::recordTempleVisit(const TempleVisit &visit)
+{
+    m_lastTemple = visit;
 }
 
 uint32_t CampaignState::houseStockSeed() const

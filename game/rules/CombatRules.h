@@ -2,6 +2,7 @@
 
 #include "game/gameplay/GameMechanics.h"
 #include "game/rules/ActorRulesetFacts.h"
+#include "game/rules/ArcaneSpellRules.h"
 #include "game/rules/DamagePipeline.h"
 #include "game/rules/PartyBlastFacts.h"
 
@@ -20,6 +21,15 @@ class StandardItemEnchantTable;
 class SpecialItemEnchantTable;
 struct SpellEntry;
 struct ItemDefinition;
+
+struct FingerOfDeathOdds
+{
+    double skillChance = 0;
+    double passResistanceChance = 0;
+    bool woundsOnFailure = false;
+
+    double fatalChance() const { return skillChance * passResistanceChance; }
+};
 
 // A hit on a monster, before its resistances.
 struct MonsterDamageHit
@@ -69,6 +79,9 @@ struct MonsterDamageHit
     float targetEdgeDistance = -1.0f;
     // Rules pipeline scratch: the share of the hit a spell's weapon added (MAW's Spellstrike), for its status text.
     double weaponShare = 0;
+    // Arcane Mark on the struck monster: the percent more a party spell deals (missileSpellId set), after the
+    // resistance (Standard: its own stage; MAW: with the damage-taken stacks).
+    int spellDamageTakenPercent = 0;
     std::mt19937 *pRng = nullptr;
     bool stop = false;
 };
@@ -101,6 +114,9 @@ struct PartyMissileSource
     const Party *pParty = nullptr;
     size_t attackerMemberIndex = 0;
     float targetEdgeDistance = -1.0f;
+    // The struck monster's Arcane Mark and Spell Reaver (GameplayActorService::arcaneHitModifiers): a reaved monster's
+    // nine magic resistances count half against the hit, a mark adds to a spell.
+    ArcaneHitModifiers arcane;
 };
 
 // A monster's attack reaching a party member, before it lands.
@@ -195,6 +211,8 @@ struct PartyHitOnMonster
     // (a dragon's bite SP, a Death Knight's SP and Blood Leech, a Shaman's and a Seraph's) are a third as strong, and
     // the special on-hit effects (pushes, slows, artifact spells, Death Grasp) are the main blow's alone.
     bool extraBlow = false;
+    // A blow that fills no rage (a Whirlwind spin's: ClassAbilities.h); a kill still counts.
+    bool noRage = false;
 };
 
 // A party member's missile reaching a monster.
@@ -227,6 +245,9 @@ struct CharacterSpellCast
     int monstersNearTarget = 0;
     // Read from a scroll: the scroll's skill and mastery, not the reader's.
     bool fromScroll = false;
+    // The weapons' enchantments and Fire Aura stay out of the damage (MAW): an Arcane Missiles volley's missiles
+    // after the first, which add them once a volley.
+    bool withoutWeaponEnchantments = false;
 };
 
 // What one hit of a party damage spell deals before its target's resistances (the spell inspect window): the least, the
@@ -367,7 +388,8 @@ public:
     // Whether the target avoids an attack that landed (Standard: Grandmaster Unarmed).
     virtual bool characterEvades(const MonsterAttackOnCharacter &attack) const;
     // Lets a ruleset decide a party member's weapon attack again: hit, damage, crit and recovery. Standard keeps the
-    // engine's attack.
+    // engine's attack and adds the class's shot passives (ClassWeapons::applyShotPassives); a ruleset that overrides
+    // this applies them itself.
     virtual void resolveCharacterAttack(CharacterAttackResult &attack, const CharacterAttackOnMonster &context) const;
     // The recovery ticks of a party member's weapon attack as the rules decide it, for the character sheet; nothing
     // when the engine's own recovery applies (Standard).
@@ -386,7 +408,8 @@ public:
         size_t memberIndex,
         int damage,
         CombatDamageType type,
-        bool indoor) const;
+        bool indoor,
+        bool eventTargetsAll = false) const;
     // How fast a party member's missile turns toward the actor it was aimed at, in radians per second; 0 (Standard)
     // flies straight.
     virtual float partyMissileHomingTurnRate() const;
@@ -435,17 +458,17 @@ public:
     // A spell whose damage is a share of its target's hit points (Mass Distortion): the damage on this target, or
     // nothing for the roll above. Standard: 25 % of the target's current hit points plus 2 % per skill point.
     virtual std::optional<int> spellDamageOnTarget(const CharacterSpellCast &cast, const SpellTargetState &target) const;
+    virtual FingerOfDeathOdds fingerOfDeathOdds(uint32_t rank, SkillMastery mastery, int level,
+        int darkResistance, const ActorRulesetFacts &target) const;
     // The mastery a party spell projectile carries on to the next monster after a hit (MAW's Chain Lightning), or
     // nothing when it stops there. Standard: nothing.
     virtual std::optional<SkillMastery> spellChainMastery(int spellId, SkillMastery mastery) const;
     // The party member a monster's single-target attack goes for, when the rules decide it (MAW's Fixator bosses);
     // otherwise the monster's attack preferences choose.
     virtual std::optional<size_t> monsterAttackTarget(const Party &party, const ActorRulesetFacts &attacker) const;
-    // What a party member's hit on a monster does back to them after it landed (MAW's Thorn and Reflecting bosses).
-    // Standard: nothing.
+    // Effects after a party hit lands, including Thorn and Reflecting under either ruleset.
     virtual void applyPartyHitEffects(Party &party, const PartyHitOnMonster &hit) const;
-    // Whether applyPartyHitEffects does anything, so callers skip building its hit (finding the actor) when not.
-    // Standard: no.
+    // Whether ordinary monsters also need applyPartyHitEffects. Bosses always do.
     virtual bool usesPartyHitEffects() const;
     // Whether the attack's caller halves a Weak member's missile of this mode after resolveCharacterAttack. Standard:
     // yes; MAW: not for bows and blasters, whose attack halves the shot's own roll and leaves the add-ons whole
@@ -465,11 +488,12 @@ public:
     // Whether the rules' own repair would mend this item if it broke now (MAW's auto-repair by the party's best Repair
     // skill). Standard: never.
     virtual bool autoRepairs(const Party &party, const ItemDefinition &item) const;
-    // Whether the party's hits hurt monsters that are not hostile to it (MAW's friendly-fire preference). Standard:
-    // always.
+    // Whether the party's hits hurt peaceful actors. Standard defaults to on, MAW to off.
     virtual bool harmsFriendlyActors() const;
-    // Whether a party hit on the actor is turned aside before it lands; the rules may move monsters through the world
-    // (MAW's Swapper bosses swap places with the other monsters instead). Standard: never.
+    // Whether the party's blows, missiles and spells hurt a Summoner's pets (MAW's friendly-fire preference); when not,
+    // its missiles and blasts pass them by. Standard: never (devdocs/hotn/CLASSES.md "Monsters and pets").
+    virtual bool harmsPets() const;
+    // Swapper bosses trade places with another monster before the party's hit lands.
     virtual bool deflectsPartyHit(IGameplayWorldRuntime &world, size_t actorIndex) const;
     // The share of physical damage Mist Form lets through: Standard 0 (immunity).
     virtual float mistFormPhysicalShare() const;
@@ -499,8 +523,7 @@ public:
     virtual void observeRemoteParty(const Party &party, const IGameplayWorldRuntime &world, float x, float y) const;
     // A condition landed on a member (again or for the first time). Standard: nothing.
     virtual void characterConditionApplied(Party &party, size_t memberIndex, CharacterCondition condition) const;
-    // What else a monster's hit does to the party after its damage landed (MAW boss affixes); the attacker's actor id
-    // finds it in the world. Standard: nothing.
+    // Effects after monster damage lands. Boss powers use the attacker's actor id to find it in the world.
     virtual void applyMonsterHitEffects(
         Party &party,
         IGameplayWorldRuntime *pWorld,

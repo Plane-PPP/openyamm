@@ -2,14 +2,17 @@
 #include "game/content/ContentManifest.h"
 #include "game/content/ContentTableComposer.h"
 #include "game/data/GameDataLoader.h"
+#include "game/gameplay/CorpseLootRuntime.h"
 #include "game/gameplay/HouseServiceRuntime.h"
 #include "game/items/ItemEnchantTables.h"
 #include "game/items/ItemGenerator.h"
 #include "game/party/Party.h"
+#include "game/rules/ItemRules.h"
 #include "game/tables/ItemTable.h"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <random>
 #include <set>
@@ -61,6 +64,7 @@ const std::vector<std::vector<std::string>> ItemRows = {
     itemRow("6", "MM6 Relic", "Weapon", "Relic", "", "World:mm6"),
     itemRow("7", "Xeen Key", "N / A", "0", "xeen", "Quest|NoRandom"),
     itemRow("8", "Xeen Sword", "Weapon", "0", "xeen"),
+    itemRow("9", "Other Engine Sword", "Weapon", "0", ""),
 };
 
 ItemTable loadTable(const std::vector<std::vector<std::string>> &randomRows)
@@ -122,6 +126,56 @@ TEST_CASE("a shop stocks its world's own equipment and artifacts, everything els
     CHECK(allowed("mm7") == std::set<uint32_t>{1, 2, 5, 6});
     // A request without a world is not filtered.
     CHECK(allowed("") == std::set<uint32_t>{1, 2, 3, 4, 5, 6});
+}
+
+TEST_CASE("Doomfall upgrades a successful monster drop once without creating new drops")
+{
+    const ItemTable table = loadTable({weightRow("1", 10), {"9", "item9", "0", "0", "0", "10", "0", "0"}});
+    const StandardItemEnchantTable standard;
+    const SpecialItemEnchantTable special;
+    Party party;
+    party.setItemTable(&table);
+    party.setItemEnchantTables(&standard, &special);
+    CorpseLoot corpse;
+    corpse.loot.itemKind = MonsterTable::LootItemKind::Weapon;
+    corpse.loot.itemLevel = 3;
+    corpse.loot.itemChance = 100;
+    corpse.seed = 123;
+    const auto drop = [&]() { return rollMonsterCarriedLoot("", corpse, &table, &party, "mm6").items; };
+    REQUIRE(drop().size() == 1);
+    CHECK(drop().front().itemId == 1);
+    party.setDoomfall({6, 4});
+    REQUIRE(drop().size() == 1);
+    CHECK(drop().front().itemId == 9);
+    corpse.boss = true;
+    REQUIRE(drop().size() == 1);
+    CHECK(drop().front().itemId == 9);
+    corpse.loot.itemChance = 0;
+    CHECK(drop().empty());
+}
+
+TEST_CASE("Doomfall loot upgrades respect the treasure cap and leave unrelated rolls alone")
+{
+    const ItemRules rules;
+    std::mt19937 rng(92);
+    ItemGenerationRequest request{.treasureLevel = 6, .mode = ItemGenerationMode::ChestLoot};
+    request.rollMonsterLootUpgrade({6}, rng);
+    CHECK_FALSE(request.upgradedAtCap);
+    request.mode = ItemGenerationMode::MonsterLoot;
+    request.rollMonsterLootUpgrade({}, rng);
+    CHECK_FALSE(request.upgradedAtCap);
+    CHECK(rng == std::mt19937(92));
+    request.rollMonsterLootUpgrade({6}, rng);
+    CHECK(request.upgradedAtCap);
+    CHECK(request.treasureLevel == 6);
+    std::mt19937 reference = rng;
+    for (int i = 0; i < 100; ++i)
+    {
+        const bool rare = std::uniform_int_distribution<int>(0, 99)(reference) < 10;
+        CHECK(rules.rollsRareItem(request, nullptr, rng) == rare);
+    }
+    request.allowRareItems = false;
+    CHECK_FALSE(rules.rollsRareItem(request, nullptr, rng));
 }
 
 TEST_CASE("random loot rolls from every world's items and shops keep their world's pool")
@@ -190,6 +244,150 @@ TEST_CASE("MM6-MM8 maps roll only the merged base's equipment unless MM9 loot in
     party.setMm9LootInOlderWorlds(true);
     CHECK(rolled("mm7") == std::set<uint32_t>{1, 2, 3});
     CHECK(rolled("mm9") == std::set<uint32_t>{1, 2, 3});
+}
+
+TEST_CASE("MM6-MM8 loot from its own game only keeps each world to its own rows of the merged base's equipment")
+{
+    // The merged base's sword 1 and potion 2 are MM8's rows, its sword 9 MM6's; MM9's sword 3 is no base row.
+    ItemTable table = loadTable({weightRow("1", 10), weightRow("2", 10), weightRow("3", 10), weightRow("9", 10)});
+    table.setBaseItemRanges({{"MM8", {1, 2}}, {"mm6", {9, 9}}});
+    REQUIRE(table.baseItemRange("mm8") != nullptr);
+    CHECK(table.baseItemRange("mm9") == nullptr);
+    CHECK(table.baseItemRange("") == nullptr);
+
+    const StandardItemEnchantTable standardEnchants;
+    const SpecialItemEnchantTable specialEnchants;
+    std::mt19937 rng(9);
+    Party party;
+    party.setItemTable(&table);
+
+    const auto rolled = [&](ItemGenerationMode mode, const std::string &world)
+    {
+        std::set<uint32_t> ids;
+        for (int roll = 0; roll < 300; ++roll)
+        {
+            const std::optional<InventoryItem> item = ItemGenerator::generateRandomInventoryItem(
+                table, standardEnchants, specialEnchants,
+                ItemGenerationRequest{.treasureLevel = 3, .mode = mode, .allowRareItems = false, .worldId = world},
+                &party, rng);
+            if (item)
+            {
+                ids.insert(item->objectDescriptionId);
+            }
+        }
+        return ids;
+    };
+
+    // Off by default: the three games mix.
+    CHECK_FALSE(party.ownGameLoot());
+    CHECK(rolled(ItemGenerationMode::MonsterLoot, "mm6") == std::set<uint32_t>{1, 2, 9});
+    CHECK(rolled(ItemGenerationMode::Shop, "mm6") == std::set<uint32_t>{1, 2, 9});
+
+    // On: MM6 keeps to its sword (the potion is no equipment, from anywhere), MM8 to its own, in drops and shops.
+    party.setOwnGameLoot(true);
+    CHECK(rolled(ItemGenerationMode::MonsterLoot, "mm6") == std::set<uint32_t>{2, 9});
+    CHECK(rolled(ItemGenerationMode::ChestLoot, "mm6") == std::set<uint32_t>{2, 9});
+    CHECK(rolled(ItemGenerationMode::Shop, "mm6") == std::set<uint32_t>{2, 9});
+    CHECK(rolled(ItemGenerationMode::MonsterLoot, "mm8") == std::set<uint32_t>{1, 2});
+    // A world without base rows is not limited (MM9 rolls every world's); MM9's own equipment follows its own setting.
+    CHECK(rolled(ItemGenerationMode::MonsterLoot, "mm9") == std::set<uint32_t>{1, 2, 3, 9});
+    party.setMm9LootInOlderWorlds(true);
+    CHECK(rolled(ItemGenerationMode::MonsterLoot, "mm6") == std::set<uint32_t>{2, 3, 9});
+}
+
+TEST_CASE("the installed MM6-MM8 worlds keep to their own game's equipment with MM6-MM8 loot from its own game only")
+{
+    // The real tables: each world.yml names its MMMerge rows; drops at every treasure level and the shops' random stock
+    // hold only those of the merged base's equipment, and still hold some.
+    const std::filesystem::path root = OPENYAMM_SOURCE_DIR;
+    Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(root, root / "assets_dev", Engine::AssetScaleTier::X1, "mm8"));
+    GameDataLoader data;
+    REQUIRE(data.loadForHeadlessGameplay(assets));
+    const ItemTable &table = data.getItemTable();
+
+    const std::vector<std::pair<std::string, std::pair<uint32_t, uint32_t>>> worlds = {
+        {"mm6", {1603, 2245}}, {"mm7", {803, 1602}}, {"mm8", {1, 802}}};
+    for (const auto &[world, range] : worlds)
+    {
+        const std::pair<uint32_t, uint32_t> *pRange = table.baseItemRange(world);
+        REQUIRE_MESSAGE(pRange != nullptr, world);
+        CHECK(*pRange == range);
+    }
+
+    Party party;
+    party.setItemTable(&table);
+    party.setItemEnchantTables(&data.getStandardItemEnchantTable(), &data.getSpecialItemEnchantTable());
+    party.setOwnGameLoot(true);
+    std::mt19937 rng(17);
+
+    for (const auto &[world, range] : worlds)
+    {
+        size_t ownEquipment = 0;
+        for (int level = 1; level <= 6; ++level)
+        {
+            for (int roll = 0; roll < 400; ++roll)
+            {
+                const std::optional<InventoryItem> item = ItemGenerator::generateRandomInventoryItem(
+                    table, data.getStandardItemEnchantTable(), data.getSpecialItemEnchantTable(),
+                    ItemGenerationRequest{.treasureLevel = level, .mode = ItemGenerationMode::MonsterLoot,
+                        .worldId = world},
+                    &party, rng);
+                const ItemDefinition *pDefinition = item ? table.get(item->objectDescriptionId) : nullptr;
+                if (pDefinition == nullptr)
+                {
+                    continue;
+                }
+
+                CHECK_MESSAGE(ItemGenerator::ownGameAllows(*pDefinition, table, world),
+                    world << " level " << level << " rolled " << pDefinition->itemId << " " << pDefinition->name);
+                if (pDefinition->itemId >= range.first && pDefinition->itemId <= range.second
+                    && (pDefinition->equipStat == "Weapon" || pDefinition->equipStat == "Armor"))
+                {
+                    ++ownEquipment;
+                }
+            }
+        }
+        CHECK_MESSAGE(ownEquipment > 0, world << " rolled no equipment of its own");
+    }
+
+    std::set<std::string> worldsWithStock;
+    for (const auto &[houseId, house] : data.getHouseTable().entries())
+    {
+        const auto found = std::find_if(worlds.begin(), worlds.end(),
+            [&house](const auto &world) { return world.first == house.worldId; });
+        if (found == worlds.end())
+        {
+            continue;
+        }
+
+        for (const HouseStockMode mode : {HouseStockMode::ShopStandard, HouseStockMode::ShopSpecial})
+        {
+            if (HouseServiceRuntime::slotCountForStockMode(house, mode) == 0)
+            {
+                continue;
+            }
+
+            const std::vector<InventoryItem> &stock = HouseServiceRuntime::ensureStock(
+                party, table, data.getStandardItemEnchantTable(), data.getSpecialItemEnchantTable(), house, 0.0f,
+                mode);
+            for (const InventoryItem &item : stock)
+            {
+                const ItemDefinition *pDefinition = item.objectDescriptionId != 0
+                    ? table.get(item.objectDescriptionId) : nullptr;
+                if (pDefinition == nullptr)
+                {
+                    continue;
+                }
+
+                worldsWithStock.insert(house.worldId);
+                CHECK_MESSAGE(ItemGenerator::ownGameAllows(*pDefinition, table, house.worldId),
+                    house.worldId << " house " << houseId << " (" << house.type << ") stocks " << pDefinition->itemId
+                        << " " << pDefinition->name);
+            }
+        }
+    }
+    CHECK(worldsWithStock == std::set<std::string>{"mm6", "mm7", "mm8"});
 }
 
 TEST_CASE("an artifact or relic rolls only in its own world")

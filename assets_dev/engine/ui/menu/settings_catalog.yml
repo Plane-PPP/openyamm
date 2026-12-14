@@ -44,6 +44,12 @@ settings:
   name: Melee impact feedback
   type: toggle
   desc: Impact sounds by what was struck, and a brief pause of the struck creature.
+- id: critical_hit_sound
+  section: gameplay
+  group: Combat
+  name: Critical hit sound
+  type: toggle
+  desc: An impact sound on a critical hit by a weapon or missile (not a spell), once per hit.
 - id: melee_camera_kick
   section: gameplay
   group: Combat
@@ -103,6 +109,12 @@ settings:
   name: MM9 loot in MM6-MM8
   type: toggle
   desc: Drops and chests in Enroth, Antagarich and Jadame can hold Might and Magic IX's weapons, armour and jewellery.
+- id: own_game_loot
+  section: gameplay
+  group: Loot
+  name: MM6-MM8 loot from its own game only
+  type: toggle
+  desc: Drops, chests and shops in Enroth, Antagarich and Jadame hold only their own game's weapons, armour and jewellery.
 - id: party_pouches
   section: gameplay
   group: Inventory
@@ -153,6 +165,45 @@ settings:
   - [en, English]
   - [qps, Pseudo-language (testing)]
   desc: The language of menus, messages and the games' text. Takes effect at the next start.
+- id: hud_size
+  section: interface
+  group: HUD size
+  name: HUD size
+  type: range
+  min: 50
+  max: 150
+  unit: '%'
+  desc: The size of the HUD during play. The parts below follow it until you size them yourself.
+- id: party_bar_size
+  section: interface
+  group: HUD size
+  name: Party bar
+  type: range
+  min: 50
+  max: 150
+  unit: '%'
+  follows: hud_size
+  desc: The portraits, their frame and the status line. Reset follows the HUD size again.
+- id: top_bar_size
+  section: interface
+  group: HUD size
+  name: Top bar
+  type: range
+  min: 50
+  max: 150
+  unit: '%'
+  follows: hud_size
+  desc: The menu, gold and food bar and the party's buffs under it. Reset follows the HUD size again.
+- id: minimap_size
+  section: interface
+  group: HUD size
+  name: Minimap
+  type: range
+  min: 50
+  max: 150
+  unit: '%'
+  follows: hud_size
+  desc: The minimap, its clock and the buttons beside it. Reset follows the HUD size again.
 - id: combat_text
   section: interface
   group: Combat messages
@@ -259,6 +310,16 @@ settings:
   name: Quick item rings
   type: toggle
   desc: A button at each portrait opens its ring of six quick slots; the Potions key opens the ring, not the list.
+- id: pet_bar_style
+  section: interface
+  group: Party
+  name: Pet orders
+  type: select
+  options:
+  - [compass, Compass]
+  - [grid, Grid]
+  - [hidden, Hidden]
+  desc: The Summoner's pet orders at the end of the party frame, while the party has a pet. The compass puts Attack in the middle; the grid is narrower; Hidden leaves them to the keys.
 - id: potion_expiry_warnings
   section: interface
   group: Party
@@ -371,6 +432,15 @@ settings:
   - ['32768', Extended]
   - [unlimited, Unlimited]
   desc: Longer distances can reduce performance outdoors.
+- id: field_of_view
+  section: video
+  group: Quality
+  name: Field of view
+  type: range
+  min: 50
+  max: 90
+  unit: °
+  desc: How tall the view is; the width follows your screen. 60 is the original. Raise it on large screens.
 - id: model_lods
   section: video
   group: Quality
@@ -596,6 +666,12 @@ settings:
   name: Blood splats
   type: toggle
   desc: Leave a pool of blood beneath slain creatures.
+- id: keep_corpses
+  section: video
+  group: Combat effects
+  name: Keep bodies
+  type: toggle
+  desc: Slain creatures stay where they fell until looted, instead of leaving a loot satchel. Costs more rendering on busy maps.
 - id: surface_materials
   section: video
   group: Experimental
@@ -641,6 +717,17 @@ settings:
   max: 9
   unit: / 9
   desc: Spoken character reactions and dialogue. Zero mutes.
+# [audio] map_music: whether a map's song repeats (MapMusicMode; world.yml music repeat, re_mm8/MUSIC.md).
+- id: map_music
+  section: audio
+  group: Music
+  name: Map music
+  type: select
+  options:
+  - [world, Original]
+  - [once, Play once]
+  - [repeat, Repeat]
+  desc: Original plays a map's song once on entering it (MM6-MM8) or repeats it (MM9). From the next song.
 - id: walksound
   section: audio
   group: Sounds
@@ -779,6 +866,22 @@ settings:
   unit: '%'
   depends: gamepad
   desc: How far a stick moves before it counts. Raise it for a worn stick that drifts.
+  desktop_only: true
+- id: gamepad_swap_ab
+  section: controls
+  group: Gamepad
+  name: Swap A and B
+  type: toggle
+  depends: gamepad
+  desc: Trades the A and B buttons, for a pad that prints them the other way round. The button names follow.
+  desktop_only: true
+- id: gamepad_rumble
+  section: controls
+  group: Gamepad
+  name: Rumble
+  type: toggle
+  depends: gamepad
+  desc: The pad shakes when the party takes a blow, harder the bigger the blow.
   desktop_only: true
 - id: ruleset_name
   section: game
@@ -965,6 +1068,24 @@ bindings:
   group: Combat
 - id: pass
   name: Pass turn (turn-based)
+  group: Combat
+- id: pet_attack
+  name: Pets attack the target (Summoner)
+  group: Combat
+- id: pet_defend
+  name: "Pets: Defend the party; again for Aggressive (Summoner)"
+  group: Combat
+- id: pet_aggressive
+  name: "Pets: Aggressive, go after what fights the party (Summoner)"
+  group: Combat
+- id: pet_stay
+  name: "Pets: Stay where they stand (Summoner)"
+  group: Combat
+- id: pet_follow
+  name: "Pets: Follow, never fight (Summoner)"
+  group: Combat
+- id: pet_recall
+  name: Recall the pets to their summoners (Summoner)
   group: Combat
 - id: use
   name: Use / interact

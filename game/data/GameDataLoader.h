@@ -26,6 +26,7 @@
 #include "game/mm9/Mm9QuestMarkers.h"
 #include "game/mm9/Mm9RudeDialogue.h"
 #include "game/mm9/Mm9HirelingTable.h"
+#include "game/party/SummonerPets.h"
 #include "game/mm9/Mm9SkillTrainer.h"
 #include "game/mm9/Mm9TransportRoute.h"
 #include "game/outdoor/WeatherModel.h"
@@ -41,6 +42,10 @@
 #include "game/tables/PortraitFxEventTable.h"
 #include "game/tables/PotionMixingTable.h"
 #include "game/tables/PotionNoteTable.h"
+#include "game/rules/ClassAbilities.h"
+#include "game/rules/ClassResources.h"
+#include "game/rules/ClassTraits.h"
+#include "game/rules/ClassWeapons.h"
 #include "game/rules/SoloTalents.h"
 #include "game/rules/maw/MawCraftingData.h"
 #include "game/rules/maw/MawDimensionMaps.h"
@@ -78,12 +83,18 @@ struct LoadedTableSummary
 class GameDataLoader
 {
 public:
+    // Unbinds its solo talent table (soloTalentTable()) when that is the one bound, so nothing reads it freed.
+    ~GameDataLoader();
+
     void setActiveWorldId(const std::string &worldId);
     // (Re)loads the tables only one world has (MM9's RUDE dialogue, hirelings, trainers, routes, ...) for the active
     // world, as the full load does; a world switch calls it after setActiveWorldId and rebinds GameDataRepository.
     bool loadWorldScopedTables(const Engine::AssetFileSystem &assetFileSystem);
     // The ruleset whose table overrides the next load applies; Standard (no overrides) until set.
-    void setActiveRuleset(const RulesetDefinition &ruleset);
+    void setActiveRuleset(
+        const RulesetDefinition &ruleset, AdventureScenario scenario = AdventureScenario::Original);
+    AdventureScenario activeScenario() const;
+    std::string activeScenarioRoot() const;
     const RulesetDefinition &activeRuleset() const;
     // The named mods that are on, in their order (mountNamedMods): their table rows apply after the ruleset's on
     // every load (devdocs/NAMED_MODS.md). None until set.
@@ -109,13 +120,15 @@ public:
     bool loadForGameplay(const Engine::AssetFileSystem &assetFileSystem);
     bool loadForHeadlessGameplay(const Engine::AssetFileSystem &assetFileSystem);
     bool loadMapById(const Engine::AssetFileSystem &assetFileSystem, int mapId);
-    bool loadMapByIdForGameplay(const Engine::AssetFileSystem &assetFileSystem, int mapId);
+    bool loadMapByIdForGameplay(
+        const Engine::AssetFileSystem &assetFileSystem, int mapId, uint8_t doomfallDensity = 0);
     bool loadMapByIdForHeadlessGameplay(const Engine::AssetFileSystem &assetFileSystem, int mapId);
     bool loadMapByFileName(const Engine::AssetFileSystem &assetFileSystem, const std::string &fileName);
     bool loadMapByFileNameForGameplay(
         const Engine::AssetFileSystem &assetFileSystem,
         const std::string &fileName,
-        const MapLoadProgressPump &progressPump = {});
+        const MapLoadProgressPump &progressPump = {},
+        uint8_t doomfallDensity = 0);
     bool loadMapByFileNameForHeadlessGameplay(
         const Engine::AssetFileSystem &assetFileSystem,
         const std::string &fileName
@@ -133,6 +146,8 @@ public:
     uint64_t selectedMapRulesVariant() const;
     size_t lastReleasedMapRenderSourcePixelBytes() const;
     const MapStats &getMapStats() const;
+    // The manifests the last load read (every load reads them for its map edges); null before a load.
+    const std::vector<WorldManifest> *loadedWorldManifests() const;
     const MonsterTable &getMonsterTable() const;
     const MonsterProjectileTable &getMonsterProjectileTable() const;
     const ObjectTable &getObjectTable() const;
@@ -156,6 +171,8 @@ public:
     const Mm9SkillTrainerTable &getMm9SkillTrainerTable() const;
     // The MM9 world's hirelings; empty in other worlds.
     const Mm9HirelingTable &getMm9HirelingTable() const;
+    // An active layer's pets.yml (the Summoner's pets); null without one.
+    const SummonerPetTable *getSummonerPetTable() const;
     const Mm9TransportRouteTable &getMm9TransportRouteTable() const;
     const Mm9QuestInteractionTable &getMm9QuestInteractionTable() const;
     const RosterTable &getRosterTable() const;
@@ -217,6 +234,10 @@ public:
     const MapEntranceTable &getMapEntranceTable() const;
     const MergedTransportIndexTable &getMergedTransportIndexTable() const;
     const MergedTransportLocationTable &getMergedTransportLocationTable() const;
+    // The map's weather.yml entry when some stage of its until_qbit chain holds an hour (hold_time, Kore W-1), for an
+    // indoor map's world runtime; null for every other map.
+    std::shared_ptr<const WeatherMapChances> heldClockEntry(
+        const Engine::AssetFileSystem &assetFileSystem, const std::string &mapFileName);
 
 private:
     bool loadInternal(const Engine::AssetFileSystem &assetFileSystem, MapLoadPurpose mapLoadPurpose, bool loadInitialMap);
@@ -232,12 +253,18 @@ private:
         const Engine::AssetFileSystem &assetFileSystem,
         int mapId,
         MapLoadPurpose mapLoadPurpose,
-        const MapLoadProgressPump &progressPump = {});
+        const MapLoadProgressPump &progressPump = {},
+        uint8_t doomfallDensity = 0);
     void applyMergedContinentSettingsToSelectedMap(const Engine::AssetFileSystem &assetFileSystem);
     // An indoor map open to the sky with scene `sky: {weather}` (MM9's outdoor regions as BLVs): its weather profile
     // (weather.yml rules and this map's chances), as an outdoor map's; nothing for every other indoor map.
     void applyOpenSkyWeatherToSelectedMap(const Engine::AssetFileSystem &assetFileSystem);
     const WeatherRules &weatherRules(const Engine::AssetFileSystem &assetFileSystem);
+    // Every layer's package (rulesetLayers), whose tables each load applies after the ruleset's, in id order.
+    bool loadLayers(const Engine::AssetFileSystem &assetFileSystem);
+    // class_extra.txt (with the ruleset's and the layers' rows), registered (registerClasses) before any table that
+    // names classes.
+    bool loadClassRegistry(const Engine::AssetFileSystem &assetFileSystem);
     bool loadMapStats(const Engine::AssetFileSystem &assetFileSystem);
     bool loadMonsterTable(const Engine::AssetFileSystem &assetFileSystem);
     bool loadMonsterProjectileTable(const Engine::AssetFileSystem &assetFileSystem);
@@ -265,6 +292,15 @@ private:
         const Engine::AssetFileSystem &assetFileSystem,
         const Mm9RudeDialogueTable &dialogue);
     bool loadMm9HirelingTable(const Engine::AssetFileSystem &assetFileSystem, const WorldManifest &manifest);
+    bool loadSummonerPetTable(const Engine::AssetFileSystem &assetFileSystem);
+    // The layers' class bars (class_resources.yml), bound for the rules and the HUD (ClassResources.h).
+    bool loadClassResourceTable(const Engine::AssetFileSystem &assetFileSystem);
+    // Their class ability pages (class_abilities.yml, ClassAbilities.h), bound the same way.
+    bool loadClassAbilityTable(const Engine::AssetFileSystem &assetFileSystem);
+    // Their class weapon rules (class_weapons.yml, ClassWeapons.h), bound the same way.
+    bool loadClassWeaponTable(const Engine::AssetFileSystem &assetFileSystem);
+    // Their classes' traits (layer.yml `traits`, ClassTraits.h): the active ruleset's, every placeholder known.
+    bool loadClassTraitTable();
     bool loadMm9TransportRouteTable(const Engine::AssetFileSystem &assetFileSystem, const WorldManifest &manifest);
     bool loadMm9QuestInteractionTable(const Engine::AssetFileSystem &assetFileSystem);
     bool loadRosterTable(const Engine::AssetFileSystem &assetFileSystem);
@@ -344,6 +380,8 @@ private:
     std::vector<LoadedTableSummary> m_loadedTables;
     std::string m_activeWorldId = "mm8";
     RulesetDefinition m_activeRuleset = standardRulesetDefinition();
+    AdventureScenario m_activeScenario = AdventureScenario::Original;
+    std::vector<LayerDefinition> m_layers;
     std::optional<std::vector<WorldManifest>> m_mountedWorldManifests;
     std::vector<NamedModManifest> m_namedMods;
     mutable std::set<std::string> m_appliedRulesetContributions;
@@ -386,6 +424,11 @@ private:
     std::shared_ptr<Mm9RudeDialogueTable> m_pMm9RudeDialogueTable;
     std::shared_ptr<Mm9SkillTrainerTable> m_pMm9SkillTrainerTable;
     std::shared_ptr<Mm9HirelingTable> m_pMm9HirelingTable;
+    std::optional<SummonerPetTable> m_summonerPetTable;
+    ClassResourceTable m_classResourceTable;
+    ClassAbilityTable m_classAbilityTable;
+    ClassWeaponTable m_classWeaponTable;
+    ClassTraitTable m_classTraitTable;
     std::shared_ptr<Mm9TransportRouteTable> m_pMm9TransportRouteTable;
     Mm9QuestInteractionTable m_mm9QuestInteractionTable;
     RosterTable m_rosterTable;

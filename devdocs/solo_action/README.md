@@ -53,6 +53,15 @@ recovery, which counts from the press, so the rate of attacks is unchanged. Rule
   strike in `applyArmageddonToParty` (D-193); the spellbook's damage preview shows the dealt numbers and a line "Spells
   deal 50 % of their damage here." (D-194); the AI's frame facts (`monsterSpellcastingAllowed`) carry the monsters'
   ward. Map Lua reads a solo run as `evt.RulesetInfo().soloRun` (D-191: XD-12's arrival window).
+- **An Arcane spell casts differently solo (user, 2026-12-08; [ARCANE_IMPLEMENTATION.md](../plans/ARCANE_IMPLEMENTATION.md)).**
+  The deliberate exception to "presentation, not rules", in the spell's own rules (`ArcaneSpellRules.h`). (Time
+  Stop's solo recovery was the other until 2026-12-08; it now recovers 0.5 s with a 30 s cooldown everywhere.)
+  - *Arcane Missiles* is a channel, not a volley: one missile leaves per interval while the hero holds still, each paid
+    as it leaves (`PlayerCommands::updateMissileVolleys`). A step, a blow, another cast (any recovery), turn-based
+    combat or a lack of spell points ends it; the hero then recovers 30 ticks instead of 60, and missiles never fired
+    are never paid. The party's volley pays everything at the cast and costs its flight in recovery; a lone hero has
+    no one to act during that time, and paying per missile makes stopping early fair. A channel or volley in flight
+    is not saved (a game loaded from a save made during one has none), and a map change ends it.
 - **The Oblivion art ships (user, 2026-11-14).** The converted Oblivion arms, clips and weapons in
   `assets_dev/engine/view_model/` are committed and packaged with the solo run from release 2.4, by the user's decision
   after the licence risk was raised (Bethesda still sells Oblivion). Our own arms, rig, clips and held weapons remain
@@ -86,8 +95,8 @@ installed GLBs are sources in `assets_source/engine/view_model/` (install with `
 `*.textkeys.json` stay there beside them; they ship (see above). They are a stand-in for our
 own arms; the engine side does not depend on them beyond the clip and node names below.
 
-- A solo run draws the engine's arms, `assets_dev/engine/view_model/arms.glb` (since 2026-11-14 the HD human arms,
-  `arms_hd_human.glb`: hands, forearms, 147 first-person clips), loaded through the packages like any asset.
+- A solo run draws the engine's hands and forearms, `assets_dev/engine/view_model/arms.glb`, loaded through the
+  packages like any asset. The active member's paperdoll selects the skin (see below).
   `[debug] view_model_path` names another arms GLB on disk instead (another race, `arms_full.glb`). Weapons
   and the shield are separate GLBs beside it (`w_*.glb`, `s_steelshield.glb`) in the space of the node they hang on
   (`Weapon`, `Bip01 L ForearmTwist`); `<arms>.textkeys.json` holds Oblivion's text keys.
@@ -315,7 +324,19 @@ Full record: [level_generation/solo_action_arms_20261113/README.md](../../level_
   so it proves the rig contract but is not the shippable arm.
 - **Recommendation:** route A for the prototype now; for shipping, a dedicated first-person arm pair of our own built
   in the first-person bind pose (HD masters, Meshy, playbook hand gate), then this UV, 4K paint and detail pass.
-- **Engine hook (not built):** pick `<stem>_<race>.glb` beside `[debug] view_model_path` by the active member's race.
+
+### Installed skins (2026-12-12)
+
+The source `assets_source/engine/view_model/arms.glb` carries five named `KHR_materials_variants` on both meshes.
+Preserve them when adding clips. The old `arms_hd_<race>.glb` files above predate some clips and are only references.
+The vampire, dark elf and goblin use colour ramps fitted to the prototype paints on the human texture. The troll and
+minotaur use their own colour, normal and metallic-roughness maps on the same UVs. All share the rig and text keys.
+
+`FirstPersonViewModel::armVariant` follows the active paperdoll's race. Lizardfolk use the goblin's olive skin.
+Other humanoids, including undead and liches, keep the default. Dragons keep their forelegs and a standalone debug
+model keeps its own material. The renderer uploads only the selected skin for the arms. To compare in a solo run,
+hold `viewmodel pose handtohandidle 0.6` with `viewmodel kit handtohand none 0` and use `doll 1 portrait <id>`
+with 13 (vampire), 17 (dark elf), 56 (goblin), 24 (troll), 21 (minotaur), 79 (lizardfolk) or 1 (default).
 
 ## Open decisions
 

@@ -61,13 +61,16 @@ public:
     bool offersMercenaries() const override;
     // 4 + floor(i / 10 + 1) for each level i from 2 (NPCMercenaries.lua:196-199).
     uint32_t mercenarySkillPoints(uint32_t level) const override;
-    // MAW's kinds: every continent's vanilla kinds and Peasants, MAW's own classes in Enroth (NPCMercenaries.lua:13-17).
+    // MAW's kinds: every continent's vanilla kinds and Peasants, MAW's own classes in Enroth
+    // (NPCMercenaries.lua:13-17), and the layers' class lines the continent offers (registeredClassPromotionLines).
     std::vector<uint32_t> mercenaryClassKinds(uint32_t continentId, std::vector<uint32_t> offeredKinds) const override;
     // The race's flat skill bonuses, resistances and immunities, and the vampires' night Preservation.
     std::vector<std::string> raceNotes(const Character &character) const override;
     bool showsCreationSkillMatrix() const override;
     // MAW's L key lifts the party 100 units, then waits five game minutes (zzMAW-Skills.lua:2501-2510).
     std::optional<float> unstuckLift(double gameMinutes) const override;
+    bool hasUnstuck() const override;
+    bool talentsActive() const override;
     // A lone Knight, Cavalier, Black Knight or Champion charges a monster 500-3000 units away: the party covers 20/22
     // of the way and the monster is paralysed 3, 4 or 5 seconds by promotion (diminishing returns), once every 25
     // seconds (zzMAW-Skills.lua:950-1037).
@@ -144,11 +147,7 @@ struct MawClassDefense
     double flatReduction = 0;
 };
 
-// Shaman Air divides every hit by 1 + s/100, Death Knight Blood physical and Unholy other hits; the Seraphim's
-// Spirit and Shaman's Water take round(monsterDamage(L + 1) x s / estimatedSkill(L) x averageTaken / 2 x
-// 0.99^estimatedSkill(L)) off each hit, L the party's banked level, by the balance model of the party's size (CMB-8).
-// An Austerity Shaman's Water takes round(monsterDamage(L + 1) x averageTaken x 0.25 x (s/R)^2) instead
-// (shamanWaterFlat, zzMaw-Stats.lua:746-764).
+// Shaman Water and Seraph Spirit subtract part of an estimated hit after mitigation.
 MawClassDefense mawClassDefense(const MawRules &rules, const Character &character, int partyCount);
 
 // What an Ascension level is read for: a spell's mana, its heal, its damage, its cast time or a crowd control's
@@ -185,27 +184,14 @@ MawAscension mawAscension(const MawRules &rules, const Character &caster, MawAsc
 // the focused curves for damage, heals and mana, from mawAscension(caster, ...) as before.
 bool mawAscensionFocusAllowed(const MawRules &rules, const Character &caster);
 bool mawAscensionFocused(const MawRules &rules, const Character &caster);
-// The spells focus changes: 1 to 99 but Mass Distortion (44) and Resurrection (55) (isFocusSpell).
+// The spells focus changes: 1 to 99 and the Arcane school (133-143) but Mass Distortion (44) and Resurrection (55)
+// (isFocusSpell).
 bool mawFocusSpell(uint32_t spellId);
 // Both: a focused caster casting a focus spell.
 bool mawFocusedCast(const MawRules &rules, const Character &caster, uint32_t spellId);
 // The Shaman's sum of the seven elemental and self schools (spell damage x (1 + sum/200), heals x (1 + sum/400));
 // 0 for every other class.
 double mawShamanSchoolSum(const Character &caster);
-// Austerity's Shaman Fire, Earth and Water (Formulas.shamanSchoolFactor, Formulas.lua:390-406; MAW 40fd209a,
-// ade59c61): (trained school / R)^2, R = 0.81 x the balance model's expected skill at the character's own level, so
-// each school's share holds steady across levels. Fire adds 15 % of the melee weapon hit as fire, Earth 15 % melee
-// damage, Water takes 25 % of an average hit off each hit, each at R.
-struct MawShamanSchoolShares
-{
-    double reference = 0.81;
-    double fire = 0.15;
-    double earth = 0.15;
-    double water = 0.25;
-};
-
-inline constexpr MawShamanSchoolShares MawShamanAusterity {};
-
 double mawShamanSchoolReference(const MawRules &rules, const Character &shaman);
 double mawShamanSchoolFactor(const MawRules &rules, const Character &shaman, const char *pSchool);
 // Whether the Shaman's Austerity rules apply: an Austerity game and a Shaman, Sekhem or Marabou.

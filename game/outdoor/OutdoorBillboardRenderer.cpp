@@ -240,7 +240,7 @@ bool contextActionHighlightsOutdoorDecoration(const GameplayWorldHit *pHit, size
 
 uint32_t computeClearDistanceFogColorAbgr(const OutdoorWorldRuntime &worldRuntime)
 {
-    const uint8_t brightness = outdoorClearDistanceFogBrightness(worldRuntime.gameMinutes());
+    const uint8_t brightness = outdoorClearDistanceFogBrightness(worldRuntime.shownGameMinutes());
     return makeAbgr(brightness, brightness, brightness);
 }
 
@@ -1418,10 +1418,13 @@ void OutdoorBillboardRenderer::prepareKeyboardInteractionBillboardCache(
                 const float worldWidth = static_cast<float>(pTexture->width) * spriteScale;
                 const float worldHeight = static_cast<float>(pTexture->height) * spriteScale;
                 const float halfWidth = worldWidth * 0.5f;
+                // Where the sprite is drawn: standing on the drawn ground (OutdoorGameView::terrainGroundLift).
+                const float groundLift = view.terrainGroundLift(actorIndex, pActorState->preciseX,
+                    pActorState->preciseY, pActorState->preciseZ);
                 const bx::Vec3 center = spriteBillboardCenter(
                     static_cast<float>(pActorState->x),
                     static_cast<float>(pActorState->y),
-                    static_cast<float>(pActorState->z),
+                    static_cast<float>(pActorState->z) + groundLift,
                     cameraRight, cameraUp, *pTexture, spriteScale, resolvedTexture.mirrored);
                 const bx::Vec3 right = {
                     cameraRight.x * halfWidth,
@@ -2387,6 +2390,7 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
         bool hasHealthBar = false;
         bool healthBarFocused = false;
         bool healthBarAttacking = false;
+        bool petHealthBar = false;
         uint16_t healthBarStandingFrame = 0;
         float questMarkerZ = 0.0f;
     };
@@ -2475,15 +2479,18 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
     const float actorViewAspectRatio =
         static_cast<float>(std::max(view.m_lastRenderWidth, 1))
         / static_cast<float>(std::max(view.m_lastRenderHeight, 1));
-    constexpr float ActorViewVerticalTangent = 0.57735026919f;
-    const float actorViewHorizontalTangent = ActorViewVerticalTangent * actorViewAspectRatio;
+    const float actorViewVerticalTangent = std::tan(view.m_viewVerticalFovDegrees * Pi / 360.0f);
+    const float actorViewHorizontalTangent = actorViewVerticalTangent * actorViewAspectRatio;
 
-    // Offers a hostile actor whose body is in view (its centre relative to the camera and half extents) a health bar.
+    // Offers a hostile actor or a Summoner's pet whose body is in view (its centre relative to the camera and half
+    // extents) a health bar.
     const auto considerActorHealthBar =
         [&](BillboardDrawItem &drawItem, const OutdoorWorldRuntime::MapActorState &actor, size_t actorIndex,
             const bx::Vec3 &centerDelta, float halfWidth, float halfHeight)
         {
-            if (!renderCombatActorHealthBars || !actor.hostileToParty || actor.currentHp <= 0 || actor.maxHp <= 0)
+            const bool pet = actor.petKind != SummonedPetKind::None;
+            if (!renderCombatActorHealthBars || (!actor.hostileToParty && !pet) || actor.currentHp <= 0
+                || actor.maxHp <= 0)
             {
                 return;
             }
@@ -2492,8 +2499,17 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
 
             if (centerDepth <= BillboardNearDepth
                 || std::abs(bx::dot(centerDelta, cameraRight)) > centerDepth * actorViewHorizontalTangent + halfWidth
-                || std::abs(bx::dot(centerDelta, cameraUp)) > centerDepth * ActorViewVerticalTangent + halfHeight)
+                || std::abs(bx::dot(centerDelta, cameraUp)) > centerDepth * actorViewVerticalTangent + halfHeight)
             {
+                return;
+            }
+
+            if (pet)
+            {
+                drawItem.hasHealthBar = petHealthBarShown(
+                    view.settingsSnapshot().enemyHealthBarMode, drawItem.distanceSquared);
+                drawItem.petHealthBar = drawItem.hasHealthBar;
+                drawItem.healthBarFocused = focusedActor == actorIndex;
                 return;
             }
 
@@ -2546,6 +2562,15 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
                 return;
             }
 
+            // The body stands on the drawn ground (OutdoorGameView::terrainGroundLift), its health bar and quest
+            // marker with it; the world model's pose takes the same lift.
+            const float groundLift = pRuntimeActor != nullptr
+                ? view.terrainGroundLift(runtimeActorIndex, pRuntimeActor->preciseX, pRuntimeActor->preciseY,
+                    pRuntimeActor->preciseZ)
+                : view.terrainGroundLift(std::nullopt, static_cast<float>(actorX), static_cast<float>(actorY),
+                    static_cast<float>(actorZ));
+            const float drawnDeltaZ = deltaZ + groundLift;
+
             const bool contextHighlighted =
                 runtimeActorIndex.has_value()
                 && contextActionHighlightsActor(pContextActionHit, *runtimeActorIndex);
@@ -2581,7 +2606,8 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
                 view.m_worldFxSystem.setActorModelOutline(drawItem.actorIndex, hoveredOutlineColorAbgr);
                 drawItem.x = static_cast<float>(actorX);
                 drawItem.y = static_cast<float>(actorY);
-                drawItem.z = static_cast<float>(actorZ) - view.m_worldFxSystem.actorCorpseSinkDepth(*runtimeActorIndex);
+                drawItem.z = static_cast<float>(actorZ) + groundLift
+                    - view.m_worldFxSystem.actorCorpseSinkDepth(*runtimeActorIndex);
                 drawItem.distanceSquared = distanceSquared;
                 drawItem.cameraDepth = deltaX * cameraForward.x + deltaY * cameraForward.y + deltaZ * cameraForward.z;
                 const float standingTop = view.m_worldFxSystem.actorModelStandingTop(*runtimeActorIndex)
@@ -2591,7 +2617,7 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
                 if (pRuntimeActor != nullptr)
                 {
                     considerActorHealthBar(drawItem, *pRuntimeActor, *runtimeActorIndex,
-                        {deltaX, deltaY, deltaZ + standingTop * 0.5f}, static_cast<float>(actorRadius),
+                        {deltaX, deltaY, drawnDeltaZ + standingTop * 0.5f}, static_cast<float>(actorRadius),
                         standingTop * 0.5f);
                 }
 
@@ -2690,7 +2716,7 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
             drawItem.x = static_cast<float>(actorX);
             drawItem.y = static_cast<float>(actorY);
             // A slain creature's sprite sinks into the ground before its loot satchel appears.
-            drawItem.z = static_cast<float>(actorZ)
+            drawItem.z = static_cast<float>(actorZ) + groundLift
                 - (runtimeActorIndex ? view.m_worldFxSystem.actorCorpseSinkDepth(*runtimeActorIndex) : 0.0f);
             drawItem.heightScale =
                 pRuntimeActor != nullptr && sourceBillboardHeight > 0
@@ -2727,7 +2753,7 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
             {
                 const float worldWidth = static_cast<float>(pTexture->width) * previewScale;
                 considerActorHealthBar(drawItem, *pRuntimeActor, *runtimeActorIndex,
-                    spriteBillboardCenter(deltaX, deltaY, deltaZ, cameraRight, cameraUp, *pTexture, previewScale,
+                    spriteBillboardCenter(deltaX, deltaY, drawnDeltaZ, cameraRight, cameraUp, *pTexture, previewScale,
                         resolvedTexture.mirrored),
                     worldWidth * 0.5f, worldHeight * 0.5f);
             }
@@ -3529,7 +3555,7 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
         {
             view.m_pendingEnemyHealthBars.push_back({item.actorIndex, {item.x, item.y, item.z},
                 {item.x, item.y, item.questMarkerZ + 26.0f}, item.distanceSquared,
-                item.healthBarFocused, item.healthBarAttacking});
+                item.healthBarFocused, item.healthBarAttacking, item.petHealthBar});
         }
         else if (item.hasHealthBar)
         {
@@ -3550,7 +3576,8 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
                 * (1.0f - pStandingTexture->opacityMask.opaqueTopNormalized());
             const float anchorZ = item.z + (standingTop * pStandingFrame->scale + 26.0f) * item.heightScale;
             view.m_pendingEnemyHealthBars.push_back({item.actorIndex, {item.x, item.y, item.z},
-                {item.x, item.y, anchorZ}, item.distanceSquared, item.healthBarFocused, item.healthBarAttacking});
+                {item.x, item.y, anchorZ}, item.distanceSquared, item.healthBarFocused, item.healthBarAttacking,
+                item.petHealthBar});
         }
     }
 
@@ -3568,6 +3595,7 @@ void OutdoorBillboardRenderer::renderActorPreviewBillboards(
         {Mm9QuestMarkerState::Trainer},
     }};
 
+    // Only actors carry a marker in the world; house doors with a hand-in show it on the journal map alone.
     const bool hasVisibleQuestMarker =
         view.settingsSnapshot().questMarkers
         && std::any_of(

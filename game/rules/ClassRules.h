@@ -83,6 +83,8 @@ public:
     // How high the Unstuck action lifts the party at this game minute (MAW: 100, once per five game minutes), or
     // nothing when it may not. Standard: nothing.
     virtual std::optional<float> unstuckLift(double gameMinutes) const;
+    // Whether the rules have that action at all (MAW), for the screens that offer it. Standard: no.
+    virtual bool hasUnstuck() const;
     // The charge action at the monster under the cursor (MAW's Knight Charge): the rules check it, throw the party at
     // the monster and stun it, and return the status line (empty without a target); nothing when the party has no
     // charge. Standard: nothing.
@@ -95,6 +97,9 @@ public:
     // Why a paid MM9 hireling will not join, or nothing when it does (MAW: as its followers, from Doom up; story
     // companions always join). Standard: it does.
     virtual std::optional<FollowerHireRefusal> paidHirelingRefusal() const;
+    // Whether the run's solo talents are active (a MAW solo run): the class ability pages that repeat a talent path
+    // offer less there (ClassAbilities::offered). Standard: no.
+    virtual bool talentsActive() const;
 };
 
 const ClassRules &standardClassRules();

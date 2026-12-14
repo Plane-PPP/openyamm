@@ -21,7 +21,9 @@ class MainMenuScreen : public MenuDesignScreen
     using Action = std::function<void()>;
     struct Actions
     {
-        Action newGame, loadGame, saveGame, quit, resume, mainMenu;
+        Action loadGame, saveGame, quit, resume, mainMenu;
+        // Opens the New Game screen; false when the game's tables could not be loaded for it.
+        std::function<bool()> newGame;
         // The Multiplayer screen (CoopMenuScreen): at once from the game menu; from the title menu once the game
         // that the title menu then continues or starts is running.
         Action multiplayer;
@@ -40,6 +42,8 @@ class MainMenuScreen : public MenuDesignScreen
         // The party's adventurers and MM9 hirelings: a party of one may become a solo run (the Solo run row).
         size_t partySize = 0;
         size_t hirelingCount = 0;
+        bool mutatorsLocked = false;
+        DoomfallOptions mapDoomfall;
         bool hasRulesetPouches = false;
     };
     MainMenuScreen(const Engine::AssetFileSystem &assets, const GameDataRepository &gameData, GameAudioSystem *pAudio,
@@ -58,6 +62,8 @@ class MainMenuScreen : public MenuDesignScreen
     struct Setting
     {
         std::string id, section, group, name, description, type, unit, depends;
+        // A range that follows another until it is moved, with a Reset button to follow it again (the HUD groups).
+        std::string follows;
         int minimum = 0, maximum = 100;
         std::vector<std::pair<std::string, std::string>> options;
     };
@@ -72,6 +78,13 @@ class MainMenuScreen : public MenuDesignScreen
     {
         std::string id, name;
     };
+    // An entry of the Credits screen (ui/menu/credits_entries.yml) in English; drawn translated, names as written.
+    struct CreditsEntry
+    {
+        std::string heading, text, note, linkLabel, linkUrl;
+        // Each person's name and role.
+        std::vector<std::pair<std::string, std::string>> people;
+    };
     enum class Page
     {
         Home,
@@ -81,9 +94,13 @@ class MainMenuScreen : public MenuDesignScreen
     void drawScreen(float deltaSeconds) override;
     void drawHome();
     void drawSettings(float deltaSeconds);
-    // A slider's position (0-1) while the left button drags it: grabbed by a press inside its track and held until
-    // release, so the pointer may leave the track and both ends are reachable.
-    std::optional<float> sliderDragPosition(const std::string &id, const Rect &rect, bool enabled);
+    void drawMutators();
+    // The credits, one entry under another in a scroll box (menu/credits.yml).
+    void drawCredits();
+    void loadCredits();
+    // Draws text in a template of the credits scroll box, its top `top` design units into the content; returns the
+    // text's height in design units.
+    float drawCreditsText(const std::string &id, const std::string &text, float top);
     void drawKeyboard(const std::string &prefix, const Rect &viewport);
     void drawGamepadLayout(const Rect &viewport, GamepadStyle style);
     // The pad family whose button names the menu shows: the Button names setting being edited, else the pad's.
@@ -123,9 +140,13 @@ class MainMenuScreen : public MenuDesignScreen
     GameSettings m_draft;
     std::optional<CurrentGame> m_currentGame;
     RulesetOptions m_rulesetDraft;
+    std::optional<DoomfallOptions> m_mutators;
     std::vector<Setting> m_settings;
     std::vector<Binding> m_bindings;
     std::vector<Section> m_sections;
+    std::vector<CreditsEntry> m_credits;
+    // The credits' height in design units as last drawn, which the scroll box needs before it draws them.
+    float m_creditsHeight = 0;
     std::optional<std::filesystem::path> m_latestSave;
     std::string m_latestSaveMap;
     std::string m_latestSaveLocation;
@@ -162,8 +183,6 @@ class MainMenuScreen : public MenuDesignScreen
     int m_lootFilterRule = -1;
     float m_displaySeconds = 0;
     float m_scroll = 0;
-    // The settings slider the left button grabbed; it follows the pointer until release (sliderDragPosition).
-    std::string m_draggedSlider;
     GameUpdater *m_pUpdater = nullptr;
     bool m_updatesStarted = false;
     bool m_followingUpdate = false;

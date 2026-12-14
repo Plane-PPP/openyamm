@@ -27,14 +27,13 @@ public:
     std::optional<AuraCastResult> castAura(Party &party, size_t casterIndex, uint32_t spellId) const override;
     // Shrinking Ray takes one more monster within 512 per mastery above Novice (SP:1659-1732).
     SpellSplash spellSplash(uint32_t spellId, SkillMastery mastery) const override;
-    // Unstoppable bosses (zzMaw-Spells.lua:1680-1684).
-    bool ignoresCrowdControl(const ActorRulesetFacts &target) const override;
     // Scrolls, pedestals and temples hold the buff as a fixed aura of skill 7 at Master for level 40 (vars.mawbuff
     // holds the map's name or "Temple", getSpecialBuffSkill); a hireling's buff is wiped by the aura pass, so it does
     // nothing. A member's own hold stays.
     bool castSourceBuff(Party &party, uint32_t spellId, BuffSource source) const override;
     // Immolation burns as its holder's spell: 10 + 1-30 per point of the aura's skill with Ascension, through the
     // spell damage rules (the spells patch; Party.SpellBuffs[10].Caster names the holder, SP:2946-2951).
+    bool immolationRequiresSight() const override;
     std::optional<int> auraDamage(const Party &party, uint32_t spellId) const override;
     // Invisibility lasts (15 + s) x 1.5 game minutes at Master, (30 + 2 s) x 1.5 at Grandmaster (SP:711-718); a solo
     // party's Fly scroll seven hours (SP:1109-1117).
@@ -89,6 +88,9 @@ public:
     // CLASSES_SPELLS_SPEC.md §4: durations by mastery, Ascension and resistance, twice as long solo; diminishing
     // returns per monster for fear and control and for paralysis, bosses half as long; Stun rolls 30 / (30 + L / 4).
     std::optional<float> crowdControlSeconds(const CrowdControlCast &cast) const override;
+    float classAbilityHoldSeconds(const CrowdControlCast &cast, float seconds, int group) const override;
+    std::optional<float> classAbilityInterruptCooldown(
+        const CrowdControlCast &cast, float standardCooldownSeconds, float mawSeconds) const override;
     // R releases every aura, the scroll, pedestal and temple ones too; the next update ends their buffs (SP:22-27).
     std::optional<std::string> removeAllBuffs(Party &party) const override;
     // The held auras with their holders' strengths: each effect against the party's other auras at their strengths
@@ -105,6 +107,7 @@ public:
     size_t extraPermanentWisps(SkillMastery mastery) const override;
     bool protectionFromMagicRaisesResistances() const override;
     bool fireSpikeReplacesOldest() const override;
+    int powerDrawRefundCap(int manaCost) const override;
     // The auras a party has in effect now, by spell id: those of its conscious holders and its fixed ones with time
     // left. Changes nothing (updateAuras ends the auras that are over).
     // With the auras lent to the party in play by other players' parties near it, where those are the stronger.

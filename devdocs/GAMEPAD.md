@@ -37,30 +37,63 @@ so the pad sets actions directly, as the mobile touch controls do, instead of fa
   from the mouse. A screen that opens while the left stick is pushed waits for it to centre before scrolling.
 - A pad unplugged mid-press acts on nothing (no Back tap, no click on release).
 - Back held for any time and released alone is a tap, as in PR #87 (no time limit).
+- The four quick spells (MMMerge's F5-F8) are Back with A, B, X and Y. Quick reference, History, Yell and Auto walk
+  have no pad button by default (rebind them on the Keyboard tab); Gather loot is Back with the left stick.
+- The Summoner's pets (2026-12-10, `devdocs/plans/summoner_implementation/PHASE5_HUD.md`): Back with the D-pad's
+  right (`pet_pad_order`) taps Attack and, held 0.45 s, Recalls; Back with the D-pad's left (`pet_pad_mode`) taps to
+  the next order (Defend, Stay, Follow) and, held, opens the pets' orders ring, where the pad works as on a screen (the
+  D-pad steps among its plates, A chooses). They took Land and Always Run, which have no pad button by default now
+  (Land: fly down; Always Run: the left stick's deflection already runs); the Keyboard tab binds them again. The tap and
+  hold are told apart in `GameplayInteractionController` (the pet keys).
+- Inspect (a held right mouse button: a monster's level and stats, a ground item's identification) is the right stick
+  press. Pass turn moved to Back with it; Centre view has no pad button by default (rebind on the Keyboard tab).
+  The pad's Inspect in play looks at the middle of the view under either control preset (in Classic the mouse pointer
+  may rest anywhere); a keyboard Inspect keeps the pointer.
+- The D-pad held on a screen steps again after 0.4 s, every 0.14 s, and every 0.06 s once held for 1.2 s
+  (`GamepadMapper::NavigationRepeat*`).
+- Rumble: the pad shakes when the party takes a blow (`Party::feltDamageTotal` grows: every
+  `Party::applyDamageToMember` but a `DamageFeel::Drain`, which only regeneration below zero passes), harder the bigger
+  the share of the members' health lost. Poison, hunger and a worn item's reserved health never pass through it.
+  MM9 hirelings' hits do not shake it, and a co-op guest's pad never does (its health arrives from the host). The
+  Rumble row under Gamepad on the Controls tab (`[gamepad] rumble` in settings.ini) turns it off.
+- The potion and scroll popups and the quick item ring take the pointer although they sit over play
+  (`GameplayQuickItems::needsCursor`): there the pad works as on a screen.
+- The Use button (LT) on the character page uses or equips the pack item under the pointer, as the keyboard's Use
+  key does (`GameplayInputFrame::gamepadActions`, the pad's own actions); over a worn item it takes it off into the
+  pack. The bank's amount: the left stick adds or takes 100, X puts in the whole sum, A confirms.
 
 ## D-pad targets
 
 A screen lists what can be clicked each frame while a pad is connected (`GameplayInputFrame::addGamepadTarget`). The
-D-pad steps among last frame's list. Listed in 3.11:
+D-pad steps among last frame's list; the smallest target under the pointer is the one it is on. Listed:
 
 - every `MenuDesignScreen` hotspot (main menu, pause menu, settings, save/load, new game), sliders adjustable;
-- rest buttons, dialogue topics and Goodbye (and the map transition reset popup's buttons), the character page's
-  tab buttons and Exit (with an item in hand also the doll and the bag), the journal's tabs, Close and map zoom.
+- everything the gameplay screens drew last frame (`GameplayHudOverlaySupport::addRenderedGamepadTargets`): each
+  interactive layout element drawn (`GameplayScreenRuntime::resolveInteractiveAssetName`), each `GameplayUiSkin`,
+  bench and Obsidian button, and each rendered inspectable item (paperdoll, pack, bags and pouches, shop shelves,
+  chests, the ledger, the benches), at the opaque pixel nearest its middle that nothing drawn over it covers. The
+  gameplay HUD drawn under a screen is left out (`GameplayUiRuntime::setGamepadTargetRecordingSuppressed`);
+- rest buttons, dialogue topics, Goodbye, OK, the house's residents, the map transition reset popup's buttons and
+  MM9's talk bar;
+- the character page's skill rows and switches, the inn's portraits, the implant sockets, and with an item in hand
+  every cell it can go to (bag, bag overview, pouch, a chest and the inventory beside it) and the jewellery sockets;
+- the journal's tabs, Close and map zoom; the potion and scroll popups' rows.
 
-Not yet: shop shelves, chests, the inventory grid cells, spellbook pages, MM9's talk bar. There the right stick's
-pointer works.
-Adding a screen means calling `addHudGamepadTargets` or `input.addGamepadTarget` where its input handler resolves its
-buttons.
+Adding a screen means drawing its buttons through one of those, or calling `addHudGamepadTargets` or
+`input.addGamepadTarget` where its input handler resolves them.
 
 ## Settings
 
 `[gamepad]` in `settings.ini` (`enabled`, `look_speed`, `pointer_speed`, `dead_zone`, `invert_look_y`,
-`prompts`) and
+`swap_ab`, `prompts`) and
 `[gamepad_input]` (one line per changed action: `attack = rt`, `quick_save = back+rb`, `cast_ready = unbound`). Only
 values that differ from the defaults are written. The Controls tab has the Gamepad group (catalog rows
 `gamepad*`, desktop only); the Keyboard tab's device switch shows the pad list, where a binding is captured by
 pressing a button (Back held with it for the second layer, Start cancels). Restore on the Keyboard tab in pad mode
 restores the pad bindings only.
+
+`swap_ab` trades the south and east buttons (A and B) as the pad state is read; the button names shown, the pad
+drawing's callouts and the capture of a new binding all follow it, so bindings keep their meaning.
 
 Button names (`prompts`: `auto`, `xbox`, `playstation`, `nintendo`) chooses whose names the menus show; Connected pad
 follows the connected pad (`SDL_GetGamepadType`; a generic pad or none shows Xbox names). Buttons are read by
@@ -80,4 +113,4 @@ its action, where it is reassigned. PlayStation pads are drawn with the D-pad ab
 ## Later
 
 Kenney CC0 button glyphs in place of text names (and in the layout picture); D-pad targets for shops, chests and
-the inventory grid; rumble.
+the inventory grid.

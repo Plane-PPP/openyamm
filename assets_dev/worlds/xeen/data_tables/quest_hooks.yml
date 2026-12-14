@@ -1409,10 +1409,11 @@ m21.darzog:
     message'
   sets: {darzog_slain: 110500}
   reads: {}
-  gives: {}
+  gives: {malice: 12810}
   needs: {}
   takes: {}
   call: XeenQuests.hook("m21.darzog")
+  once: true
 m21.library:
   quest: M21
   map: XD-12
@@ -2744,7 +2745,7 @@ m35.gen_water:
 m35.lord_xeen:
   quest: M35
   map: XD-19
-  where: Lord Xeen's death at his throne (A7, level 85; only the Slayer Sword harms him; once per save)
+  where: Lord Xeen's death at his throne (A7, level 85, once per save)
   sets: {lord_xeen_slain: 111706}
   reads: {}
   gives: {}
@@ -2763,6 +2764,17 @@ m35.lord_xeen_sight:
   needs: {}
   takes: {}
   call: XeenQuests.hook("m35.lord_xeen_sight")
+  once: true
+m35.mark:
+  quest: M35
+  map: XD-19
+  where: The first melee hit on Lord Xeen with the Xeen Slayer Sword
+  sets: {lord_xeen_marked: 111710}
+  reads: {}
+  gives: {}
+  needs: {}
+  takes: {}
+  call: XeenQuests.hook("m35.mark")
   once: true
 m35.mirror:
   quest: M35
@@ -2815,8 +2827,7 @@ m35.scepter_ask:
 m35.untouchable:
   quest: M35
   map: XD-19
-  where: 'XD-19''s MonsterDamage hook (D-47 Q12, A1''s E11): the first hit on Lord Xeen per visit that the hook zeroes (anything
-    but melee with the Xeen Slayer Sword 12500) calls this; a status line, the fight goes on'
+  where: The first blocked hit each visit, before the Slayer Sword marks Lord Xeen
   sets: {}
   reads: {}
   gives: {}
@@ -3291,7 +3302,7 @@ m39.roland:
   where: Roland's stasis coffin at the bottom of the depths (clicked)
   sets: {done: 111781}
   reads: {}
-  gives: {southern_sphinx_amulet: 12372}
+  gives: {southern_sphinx_amulet: 12372, destiny: 12820}
   needs: {}
   takes: {}
   call: XeenQuests.hook("m39.roland")
@@ -5775,7 +5786,7 @@ q-d14.morgana:
   where: Morgana's death in the Sorceresses' hall (A2/A8)
   sets: {morgana_slain: 113284}
   reads: {}
-  gives: {}
+  gives: {hexweave: 12803}
   needs: {}
   takes: {}
   call: XeenQuests.hook("q-d14.morgana")
@@ -5808,7 +5819,7 @@ q-d14.xenoc:
   where: Xenoc's death in the Wizards' guild hall (his own monster row, level 60, A2/A8)
   sets: {xenoc_slain: 113283}
   reads: {}
-  gives: {}
+  gives: {scorpion: 12821}
   needs: {}
   takes: {}
   call: XeenQuests.hook("q-d14.xenoc")
@@ -6654,7 +6665,7 @@ q-d23.release:
     map then plays the dust effect, hides him and opens the reliquary grille)'
   sets: {released: 113462}
   reads: {}
-  gives: {death_dungeon_key: 12354}
+  gives: {death_dungeon_key: 12354, marrow: 12813}
   needs: {}
   takes: {sandros_heart: 12353}
   call: XeenQuests.hook("q-d23.release")

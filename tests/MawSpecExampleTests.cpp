@@ -86,10 +86,9 @@ TEST_CASE("MAW spec: the Champion's sheet rows and HP at levels 50 and 150 (COMB
         int armorClass, resistance, health;
     };
 
-    // MAW 88a9d7b4 moved the spec's rows: the Bow skill adds 2 % a point (was 4 %), and Supreme Armsmaster comes at
-    // 20 points, so the level-150 Champion's Armsmaster 26 is Supreme (melee 251-424 and bows 36-63, 166-288 before).
-    for (const Expected &expected : {Expected{50, 71, 120, 114, 26, 48, 111, 63, 34, 1059},
-             Expected{150, 281, 454, 279, 106, 189, 274, 136, 110, 4087}})
+    // MAW 3c6c990f raises the weapon and Armsmaster bonuses. Grandmaster Bow keeps its skill bonus (#217).
+    for (const Expected &expected : {Expected{50, 135, 197, 114, 54, 81, 111, 63, 34, 1059},
+             Expected{150, 633, 882, 279, 217, 339, 274, 136, 110, 4087}})
     {
         CAPTURE(expected.level);
         MawRules rules(RulesetOptions{}, MawMapLevels{}, specGear());
@@ -125,6 +124,25 @@ TEST_CASE("MAW spec: the Champion's sheet rows and HP at levels 50 and 150 (COMB
         CHECK_EQ(Party::effectiveMaximumHealth(*party.member(0)), expected.health);
         bindGameRules(nullptr);
     }
+}
+
+TEST_CASE("MAW: a Grandmaster bow's arrows hit as hard as a Master's (DEVIATIONS.md #217, issue 127)")
+{
+    REQUIRE_MESSAGE(
+        OpenYAMM::Tests::regressionGameDataLoaded(),
+        OpenYAMM::Tests::regressionGameDataFailure().c_str());
+    const ItemTable &items = OpenYAMM::Tests::regressionGameData().itemTable;
+    MawRules rules(RulesetOptions{}, MawMapLevels{}, specGear());
+    bankLevel(rules, 50);
+    const Character grandmaster = champion(50);
+    Character master = grandmaster;
+    master.skills["Bow"].mastery = SkillMastery::Master;
+    const int stat = int(grandmaster.might);
+    const CharacterCombatRows grandmasterRows = mawCombatRows(rules, grandmaster, items, {stat, stat, stat});
+    const CharacterCombatRows masterRows = mawCombatRows(rules, master, items, {stat, stat, stat});
+    CHECK_EQ(grandmasterRows.rangedMinimumDamage, masterRows.rangedMinimumDamage);
+    CHECK_EQ(grandmasterRows.rangedMaximumDamage, masterRows.rangedMaximumDamage);
+    CHECK_GE(grandmasterRows.rangedAttack, masterRows.rangedAttack);
 }
 
 TEST_CASE("MAW spec: Mass Distortion takes its share of the target's HP, less from Hell up (COMBAT_SPEC §11.2)")
@@ -182,10 +200,9 @@ TEST_CASE("MAW spec: a sword's fire enchantment and Fire Aura by the weapon's le
         int aura;
     };
 
-    // MAW 37601b87's getWeaponLevelDamage (the stat share fell to 1/6 less the skill enchantments, 499a0c56):
-    // 73.82388 and 263.65349 from MAW's own Lua (76.644615 and 282.3103 at 8fbb48d1; the aura at 150 was 71).
-    for (const Expected &expected : {Expected{50, 73.82388, 8.43701, 50.6221, 48},
-             Expected{150, 263.65349, 30.1318, 180.791, 66}})
+    // getWeaponLevelDamage and Fire Aura at MAW 3c6c990f.
+    for (const Expected &expected : {Expected{50, 151.625, 17.3286, 103.972, 48},
+             Expected{150, 582.118, 66.5278, 399.167, 146}})
     {
         CAPTURE(expected.level);
         MawRules rules(RulesetOptions{}, MawMapLevels{}, specGear());
@@ -220,8 +237,9 @@ TEST_CASE("MAW spec: a dragon's fang and breath rows and its delays (COMBAT_SPEC
         int fangMinimum, fangMaximum, breathMinimum, breathMaximum, delay;
     };
 
-    for (const Expected &expected : {Expected{50, 89, 17, 378, 619, 266, 443, 117},
-             Expected{150, 279, 40, 2606, 4306, 1754, 2924, 126}})
+    // The new bite and breath use 3% and 2% growth with the recovery compensation in deviation 216.
+    for (const Expected &expected : {Expected{50, 89, 17, 306, 499, 225, 374, 93},
+             Expected{150, 279, 40, 2065, 3405, 1383, 2306, 79}})
     {
         CAPTURE(expected.level);
         MawRules rules(RulesetOptions{}, MawMapLevels{});
@@ -241,7 +259,7 @@ TEST_CASE("MAW spec: a dragon's fang and breath rows and its delays (COMBAT_SPEC
         CHECK_EQ(rows.meleeMaximumDamage, expected.fangMaximum);
         CHECK_EQ(rows.rangedMinimumDamage, expected.breathMinimum);
         CHECK_EQ(rows.rangedMaximumDamage, expected.breathMaximum);
-        // The spec's 116.715 and 126.4 before the engine's whole ticks; bite and breath share it.
+        // The spec's 116.715 and 126.4 without the slowdown, in the engine's whole ticks; bite and breath share it.
         CHECK_EQ(mawCharacterAttackDelay(rules, dragon, items, CharacterAttackMode::Melee, stat).delay, expected.delay);
         CHECK_EQ(mawCharacterAttackDelay(rules, dragon, items, CharacterAttackMode::DragonBreath, stat).delay,
             expected.delay);

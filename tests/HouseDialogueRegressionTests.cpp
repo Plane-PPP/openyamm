@@ -1073,6 +1073,47 @@ TEST_CASE("generic actor news falls back to merged continent topics after area t
     CHECK(newsText->find("Sweet Water") != std::string::npos);
 }
 
+TEST_CASE("generic actors falling back to continent news do not all say the first row")
+{
+    // Issue #98: every NWC developer (group 85, placeholder news 51, no area news) talked about Sweet Water.
+    const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
+    OpenYAMM::Game::MergedNewsTopicTable continentNewsTable;
+    REQUIRE(continentNewsTable.loadFromRows({
+        {"Continent", "Topic Name", "Text"},
+        {"3", "361", "361"},
+        {"3", "362", "362"},
+        {"3", "363", "363"},
+        {"2", "800", "800"},
+    }));
+
+    OpenYAMM::Game::MapStatsEntry nwc = {};
+    nwc.id = 203;
+    nwc.fileName = "znwc.blv";
+    nwc.mergedContinentId = 3;
+
+    const auto newsIdFor = [&](size_t actorIndex)
+    {
+        const std::optional<OpenYAMM::Game::GenericActorDialogResolution> resolution =
+            OpenYAMM::Game::resolveGenericActorDialog(
+                "znwc.blv", "Peasant", 85, OpenYAMM::Game::EventRuntimeState{}, gameData.npcDialogTable, nullptr,
+                &nwc, nullptr, &continentNewsTable, nullptr, nullptr, nullptr, nullptr, 0, actorIndex);
+        REQUIRE(resolution.has_value());
+        return resolution->newsId;
+    };
+
+    std::set<uint32_t> newsIds;
+
+    for (size_t actorIndex = 0; actorIndex < 20; ++actorIndex)
+    {
+        const uint32_t newsId = newsIdFor(actorIndex);
+        CHECK_EQ(newsIdFor(actorIndex), newsId);
+        CHECK((newsId == 361 || newsId == 362 || newsId == 363));
+        newsIds.insert(newsId);
+    }
+
+    CHECK_EQ(newsIds.size(), 3u);
+}
+
 TEST_CASE("generated generic actors use merged NPC names, professions, and rarity caps")
 {
     const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
@@ -3560,9 +3601,121 @@ TEST_CASE("house service guild spellbook stock offers its world's books up to th
 
     for (const OpenYAMM::Game::InventoryItem &item : selfStock)
     {
-        CHECK_GE(item.objectDescriptionId, 1902u);
-        CHECK_LE(item.objectDescriptionId, 2018u);
+        const OpenYAMM::Game::ItemDefinition *pBook = gameData.itemTable.get(item.objectDescriptionId);
+        REQUIRE(pBook != nullptr);
+        CHECK(pBook->availableInWorld("mm6"));
+        CHECK_EQ(pBook->equipStat, "Book");
     }
+}
+
+TEST_CASE("MM8 guilds sell as many spells per school as in the original MM8")
+{
+    // MM8-Rel.exe keeps one cap per guild house (0x5031d8, house 139-148); MMerge's ranks had capped the Guilds of
+    // Light and Dark at 9, so Armageddon and Souldrinker were never sold in MM8 (GitHub issue 89).
+    const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
+    const std::vector<std::pair<uint32_t, int>> expectedCaps = {
+        {182, 4},  // Cures and Curses, Dagger Wound
+        {184, 7},  // Vexation's Hexes, Ravenshore
+        {183, 11}, // Elemental Guild, Alvar
+        {185, 10}, // Protective Magic, Regna
+        {170, 11}, // Guild of Light, Murmurwoods
+        {175, 11}, // Guild of Dark, Shadowspire
+        {186, 11}, // Self Guild, Ravenshore
+        {187, 4},  // Self Study, Alvar
+        {188, 7},  // Guild of Mind, Balthazar Lair
+    };
+
+    for (const auto &[houseId, cap] : expectedCaps)
+    {
+        const OpenYAMM::Game::HouseEntry *pGuild = gameData.houseTable.get(houseId);
+        REQUIRE(pGuild != nullptr);
+        CHECK_EQ(pGuild->worldId, "mm8");
+        CHECK_MESSAGE(pGuild->spellbookStockRule.quality == cap, "house ", houseId);
+    }
+
+    constexpr uint32_t ShadowspireDarkGuildHouseId = 175;
+    constexpr uint32_t ArmageddonBookId = 497;
+    constexpr uint32_t SouldrinkerBookId = 498;
+    OpenYAMM::Tests::HouseDialogueTestHarness harness(gameData);
+    const OpenYAMM::Game::HouseEntry *pDarkGuild = gameData.houseTable.get(ShadowspireDarkGuildHouseId);
+    REQUIRE(pDarkGuild != nullptr);
+    const std::vector<OpenYAMM::Game::InventoryItem> &stock = OpenYAMM::Game::HouseServiceRuntime::ensureStock(
+        harness.party(),
+        gameData.itemTable,
+        gameData.standardItemEnchantTable,
+        gameData.specialItemEnchantTable,
+        *pDarkGuild,
+        harness.worldRuntime().gameMinutes(),
+        OpenYAMM::Game::HouseStockMode::GuildSpellbooks);
+    std::set<uint32_t> books;
+
+    for (const OpenYAMM::Game::InventoryItem &item : stock)
+    {
+        books.insert(item.objectDescriptionId);
+    }
+
+    CHECK(books.contains(ArmageddonBookId));
+    CHECK(books.contains(SouldrinkerBookId));
+    CHECK(books.contains(2252)); // Finger of Death
+    CHECK(books.contains(2253)); // Moon Ray
+}
+
+TEST_CASE("MM7's Divine Intervention book is not sold or dropped before the Breeding Zone; MM8's is sold")
+{
+    // The Archmage promotion takes MM7's book (1289), found in the Breeding Zone (QBit 751); MM6's (2005) lies in the
+    // Dragonsand obelisk treasure. Neither drops at random; MM7's guilds sell copies once the book is found (MMMerge's
+    // GuildRefilled), while MM8's Guild of Light sells its own (487) as MM8 does.
+    const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
+    constexpr uint32_t CelesteLightGuildHouseId = 172;
+    constexpr uint32_t MurmurwoodsLightGuildHouseId = 170;
+    constexpr uint32_t Mm7BookId = 1289;
+    constexpr uint32_t Mm6BookId = 2005;
+    constexpr uint32_t Mm8BookId = 487;
+    constexpr uint32_t BookFoundQBit = 751;
+
+    for (const uint32_t bookId : {Mm7BookId, Mm6BookId})
+    {
+        const OpenYAMM::Game::ItemDefinition *pBook = gameData.itemTable.get(bookId);
+        REQUIRE(pBook != nullptr);
+        const std::array<int, 6> noWeights = {};
+        CHECK_MESSAGE(pBook->randomTreasureWeights == noWeights, "item ", bookId);
+    }
+
+    const auto guildBooks = [&gameData](uint32_t houseId, bool bookFound)
+    {
+        OpenYAMM::Tests::HouseDialogueTestHarness harness(gameData);
+        harness.party().campaign().setQuestBit(BookFoundQBit, bookFound);
+        const OpenYAMM::Game::HouseEntry *pGuild = gameData.houseTable.get(houseId);
+        REQUIRE(pGuild != nullptr);
+        const std::vector<OpenYAMM::Game::InventoryItem> &stock = OpenYAMM::Game::HouseServiceRuntime::ensureStock(
+            harness.party(),
+            gameData.itemTable,
+            gameData.standardItemEnchantTable,
+            gameData.specialItemEnchantTable,
+            *pGuild,
+            harness.worldRuntime().gameMinutes(),
+            OpenYAMM::Game::HouseStockMode::GuildSpellbooks);
+        std::set<uint32_t> books;
+
+        for (const OpenYAMM::Game::InventoryItem &item : stock)
+        {
+            books.insert(item.objectDescriptionId);
+        }
+
+        return books;
+    };
+
+    const OpenYAMM::Game::HouseEntry *pCeleste = gameData.houseTable.get(CelesteLightGuildHouseId);
+    REQUIRE(pCeleste != nullptr);
+    REQUIRE_EQ(pCeleste->worldId, "mm7");
+    REQUIRE_EQ(pCeleste->spellbookStockRule.quality, 11);
+    const std::set<uint32_t> before = guildBooks(CelesteLightGuildHouseId, false);
+    CHECK_FALSE(before.contains(Mm7BookId));
+    // Create Food joins the other ten Light spells.
+    CHECK_EQ(before.size(), 11u);
+    CHECK(before.contains(2258));
+    CHECK(guildBooks(CelesteLightGuildHouseId, true).contains(Mm7BookId));
+    CHECK(guildBooks(MurmurwoodsLightGuildHouseId, false).contains(Mm8BookId));
 }
 
 TEST_CASE("spellbooks are gated to their own world's design")
@@ -3585,13 +3738,7 @@ TEST_CASE("spellbooks are gated to their own world's design")
     CHECK(pSword->availableInWorld("mm6"));
     CHECK(pSword->availableInWorld(""));
 
-    const std::array<std::pair<const char *, std::pair<uint32_t, uint32_t>>, 3> worlds = {{
-        {"mm8", {400, 498}},
-        {"mm7", {1202, 1300}},
-        {"mm6", {1902, 2018}},
-    }};
-
-    for (const auto &[worldId, range] : worlds)
+    for (const char *worldId : {"mm8", "mm7", "mm6"})
     {
         std::mt19937 rng(17);
         size_t generatedBooks = 0;
@@ -3615,8 +3762,10 @@ TEST_CASE("spellbooks are gated to their own world's design")
                     });
 
             REQUIRE(item.has_value());
-            CHECK_GE(item->objectDescriptionId, range.first);
-            CHECK_LE(item->objectDescriptionId, range.second);
+            const OpenYAMM::Game::ItemDefinition *pBook = gameData.itemTable.get(item->objectDescriptionId);
+            REQUIRE(pBook != nullptr);
+            CHECK(pBook->availableInWorld(worldId));
+            CHECK_FALSE(pBook->availableInWorld(""));
             ++generatedBooks;
         }
 
@@ -3771,6 +3920,7 @@ TEST_CASE("every legacy basic skill house type exposes its OE and MMerge assignm
         {"Body Guild", {"BodyMagic", "Meditation"}},
         {"Light Guild", {"LightMagic"}},
         {"Dark Guild", {"DarkMagic"}},
+        {"Arcane Guild", {"ArcaneMagic", "Learning"}},
         {"Thieves guild", {"Dagger", "Merchant", "IdentifyItem", "Perception", "DisarmTraps"}},
         {"Merc Guild", {"Unarmed", "Dodging", "Armsmaster", "DisarmTraps"}},
         {"Temple", {"Unarmed", "Dodging", "Regeneration", "Merchant"}},
@@ -3819,7 +3969,7 @@ TEST_CASE("every legacy basic skill house type exposes its OE and MMerge assignm
     offeredSkills.erase(std::unique(offeredSkills.begin(), offeredSkills.end()), offeredSkills.end());
 
     std::vector<std::string> expectedLegacyHouseSkills = {
-        "AirMagic", "Alchemy", "Armsmaster", "Axe", "BodyMagic", "Bodybuilding", "Bow", "ChainArmor",
+        "AirMagic", "Alchemy", "ArcaneMagic", "Armsmaster", "Axe", "BodyMagic", "Bodybuilding", "Bow", "ChainArmor",
         "Dagger", "DarkMagic", "DisarmTraps", "Dodging", "EarthMagic", "FireMagic", "IdentifyItem",
         "IdentifyMonster", "Learning", "LeatherArmor", "LightMagic", "Mace", "Meditation", "Merchant",
         "MindMagic", "Perception", "PlateArmor", "Regeneration", "RepairItem", "Shield", "Spear",
@@ -6696,6 +6846,128 @@ TEST_CASE("synthetic roster join full party")
     CHECK_FALSE(dialogHasActionLabel(innDialog, "Play Arcomage"));
 }
 
+TEST_CASE("solo sends Talimere to the adventurers inn and can take his gear once")
+{
+    using namespace OpenYAMM::Game;
+    const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
+    OpenYAMM::Tests::HouseDialogueTestHarness harness(gameData);
+    Party &party = harness.party();
+    PartySeed seed;
+    seed.members.resize(1);
+    party.seed(seed);
+    party.setSoloRun(true);
+    const RosterEntry *pFredrick = gameData.rosterTable.get(2);
+    REQUIRE(pFredrick != nullptr);
+
+    SUBCASE("the alternate Power Stone was already used")
+    {
+        party.recordEverOwnedItem(618);
+        REQUIRE(party.addAdventurersInnMember(*pFredrick, 0));
+        for (const InventoryItem &item : party.adventurersInnCharacter(0)->inventory)
+        {
+            CHECK_NE(item.objectDescriptionId, 618u);
+        }
+        CHECK_EQ(party.inventoryItemCount(618), 0);
+    }
+
+    SUBCASE("accepted at his hut")
+    {
+        harness.eventRuntimeState().dialogueState.currentOffer = makeRosterJoinOffer(FredrickNpcId, 2, 202, 203);
+        EventRuntimeState::PendingDialogueContext context = {};
+        context.kind = DialogueContextKind::NpcTalk;
+        context.sourceId = FredrickNpcId;
+        harness.eventRuntimeState().pendingDialogueContext = context;
+        const auto yes = findActionIndexByLabel(harness.presentPendingDialog(0, true), "Yes");
+        REQUIRE(yes.has_value());
+        CHECK(dialogContainsText(harness.executeAndPresent(*yes), "waits at the Adventurer's Inn"));
+        CHECK_EQ(party.campaign().npcHouseOverrides().at(FredrickNpcId), AdventurersInnHouseId);
+        REQUIRE_EQ(party.adventurersInnMembers().size(), 1u);
+        CHECK_FALSE(party.hireAdventurersInnMember(0));
+        const Character &fredrick = *party.adventurersInnCharacter(0);
+        const auto stone = std::find_if(fredrick.inventory.begin(), fredrick.inventory.end(),
+            [](const InventoryItem &item) { return item.objectDescriptionId == 618; });
+        REQUIRE(stone != fredrick.inventory.end());
+        const uint8_t x = stone->gridX;
+        const uint8_t y = stone->gridY;
+        const size_t count = fredrick.inventory.size();
+        REQUIRE(party.takeAdventurersInnItem(0, x, y));
+        CHECK_EQ(fredrick.inventory.size(), count - 1);
+        CHECK_EQ(party.inventoryItemCount(618), 1);
+        CHECK_EQ(party.inventoryItemCount(66), 0);
+
+        party.restoreSnapshot(party.snapshot());
+        CHECK_FALSE(party.addAdventurersInnMember(*pFredrick, 0));
+        CHECK_FALSE(party.takeAdventurersInnItem(0, x, y));
+        CHECK_EQ(party.inventoryItemCount(618), 1);
+        CHECK_EQ(party.inventoryItemCount(66), 0);
+        CHECK_EQ(party.members().size(), 1u);
+        CHECK(party.recruitmentLocked());
+    }
+}
+
+TEST_CASE("adventurers inn keeps gear that does not fit until the solo hero makes room")
+{
+    using namespace OpenYAMM::Game;
+    Party party;
+    PartySeed seed;
+    seed.members.resize(1);
+    party.seed(seed);
+    party.setSoloRun(true);
+    Character companion;
+    InventoryItem largeItem;
+    largeItem.objectDescriptionId = 1;
+    largeItem.width = Character::InventoryWidth;
+    largeItem.height = Character::InventoryHeight;
+    companion.inventory.push_back(largeItem);
+    companion.equipment.mainHand = 66;
+    companion.equipmentRuntime.mainHand.standardEnchantPower = 12;
+    REQUIRE(party.addAdventurersInnMember(companion, 0));
+    party.setMirror(true);
+    CHECK_FALSE(party.takeAdventurersInnItem(0, 0, 0));
+    CHECK_FALSE(party.takeAdventurersInnItem(0, EquipmentSlot::MainHand));
+    party.setMirror(false);
+    REQUIRE(party.takeAdventurersInnItem(0, 3, 5));
+    CHECK_FALSE(party.takeAdventurersInnItem(0, EquipmentSlot::MainHand));
+    CHECK_EQ(party.adventurersInnCharacter(0)->equipment.mainHand, 66u);
+    CHECK_EQ(party.adventurersInnCharacter(0)->equipmentRuntime.mainHand.standardEnchantPower, 12);
+    REQUIRE(party.member(0)->removeInventoryItem(1));
+    REQUIRE(party.takeAdventurersInnItem(0, EquipmentSlot::MainHand));
+    CHECK_FALSE(party.takeAdventurersInnItem(0, EquipmentSlot::MainHand));
+    CHECK_EQ(party.members().front().inventory.front().standardEnchantPower, 12);
+    CHECK_EQ(party.adventurersInnCharacter(0)->equipment.mainHand, 0u);
+    CHECK_EQ(party.adventurersInnCharacter(0)->equipmentRuntime.mainHand.standardEnchantPower, 0);
+}
+
+TEST_CASE("standard parties take individual adventurers inn items independently of hiring")
+{
+    using namespace OpenYAMM::Game;
+    const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
+    OpenYAMM::Tests::HouseDialogueTestHarness harness(gameData);
+    Party &party = harness.party();
+    const RosterEntry *pDevlin = gameData.rosterTable.get(1);
+    REQUIRE(pDevlin != nullptr);
+
+    for (size_t size : {1u, 3u, 5u})
+    {
+        CAPTURE(size);
+        PartySeed seed;
+        seed.members.resize(size);
+        party.seed(seed);
+        REQUIRE(party.setActiveMemberIndex(size - 1));
+        REQUIRE(party.addAdventurersInnMember(*pDevlin, 0));
+        CHECK_FALSE(party.recruitmentLocked());
+        REQUIRE(party.takeAdventurersInnItem(0, 0, 1));
+        REQUIRE(party.takeAdventurersInnItem(0, EquipmentSlot::MainHand));
+        CHECK_EQ(party.inventoryItemCount(21, size - 1), 1);
+        CHECK_EQ(party.inventoryItemCount(79, size - 1), 1);
+        CHECK_EQ(party.members().size(), size);
+        CHECK_FALSE(party.recruitRosterMember(*pDevlin));
+        CHECK_EQ(party.hireAdventurersInnMember(0), size < 5);
+        CHECK_EQ(party.inventoryItemCount(21), 1);
+        CHECK_EQ(party.inventoryItemCount(79), 1);
+    }
+}
+
 TEST_CASE("adventurers inn hire moves character into party")
 {
     const OpenYAMM::Tests::RegressionGameData &gameData = requireRegressionGameData();
@@ -9415,4 +9687,39 @@ TEST_CASE("an actor with an NPC id is named as its NPC's talk title names it, af
     CHECK_EQ(OpenYAMM::Game::resolveMapDeltaActorName(monsters, actor, names), "Peasant");
     actor.npcId = 4046;
     CHECK_EQ(OpenYAMM::Game::resolveMapDeltaActorName(monsters, actor, {}), "Peasant");
+}
+
+TEST_CASE("an event's choice box shows up to eight buttons, every other dialog five (Kore S-3)")
+{
+    using OpenYAMM::Game::EventDialogAction;
+    using OpenYAMM::Game::EventDialogActionKind;
+    using OpenYAMM::Game::EventDialogContent;
+    const auto dialogWith =
+        [](size_t count, EventDialogActionKind kind)
+        {
+            EventDialogContent dialog = {};
+
+            for (size_t index = 0; index < count; ++index)
+            {
+                EventDialogAction action = {};
+                action.kind = kind;
+                action.id = uint32_t(index);
+                action.label = "Row " + std::to_string(index + 1);
+                dialog.actions.push_back(action);
+            }
+
+            return dialog;
+        };
+
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(EventDialogContent{}), 0);
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(dialogWith(3, EventDialogActionKind::EventChoice)), 3);
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(dialogWith(8, EventDialogActionKind::EventChoice)), 8);
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(dialogWith(11, EventDialogActionKind::EventChoice)), 8);
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(dialogWith(7, EventDialogActionKind::NpcTopic)), 5);
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(dialogWith(7, EventDialogActionKind::HouseService)), 5);
+
+    // A box that mixes a choice with anything else stays at five.
+    EventDialogContent mixed = dialogWith(7, EventDialogActionKind::EventChoice);
+    mixed.actions.back().kind = EventDialogActionKind::NpcTopic;
+    CHECK_EQ(OpenYAMM::Game::eventDialogVisibleActionCount(mixed), 5);
 }

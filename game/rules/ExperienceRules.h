@@ -30,6 +30,9 @@ struct MonsterKillReward
     // rewards only the party's own kills, and those in full.
     bool partyAlly = false;
     bool byPartyAlly = false;
+    // The killer was a Summoner's pet (with byPartyAlly): Standard pays it as the party's own kill, in full; MAW keeps
+    // its ally split.
+    bool byPet = false;
     // A monster killed a monster and one of the two was charmed or berserk (gameplayActorMindControlled). Standard
     // gives nothing for it; MAW pays it as the party's own kill (DEVIATIONS 192).
     bool mindControlled = false;
@@ -78,6 +81,8 @@ public:
 
     // Experience a character of this level needs to train to the next.
     virtual uint64_t experienceForNextLevel(uint32_t level) const;
+    virtual bool oneHeroChallenge(const Character &member) const;
+    uint32_t trainingPoints(const Character &member) const;
     // Grants a kill's experience to the party and returns the experience the kill was worth.
     virtual uint32_t grantKillExperience(Party &party, const MonsterKillReward &kill) const;
     // The experience each of recipientCount members gets from an event's AddValue(Experience, value) on a map of this

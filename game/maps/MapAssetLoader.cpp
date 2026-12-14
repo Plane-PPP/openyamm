@@ -3,6 +3,7 @@
 #include "game/events/EvtEnums.h"
 #include "game/FaceEnums.h"
 #include "game/content/WorldDecorations.h"
+#include "game/content/RulesetDefinition.h"
 #include "game/gameplay/InteractiveDecorationRules.h"
 #include "game/maps/ActorModelManifest.h"
 #include "game/maps/DecorationModelManifest.h"
@@ -5061,6 +5062,23 @@ std::optional<MapAssetInfo> MapAssetLoader::load(
                     }
                 }
 
+                // Standard can use the offline-checked packs without importing MAW's other scene changes.
+                if (companionLoadOptions.doomfallDensity != 0 && companionLoadOptions.rulesetRoot.empty()
+                    && sceneData->initialState.packReserve.empty())
+                {
+                    const std::string path = rulesetPackageRoot(MawRulesetId) + "maps/"
+                        + std::filesystem::path(map.fileName).stem().string() + "_zz_maw.scene.yml";
+                    if (assetFileSystem.exists(path))
+                    {
+                        const std::optional<std::string> reserve = assetFileSystem.readTextFile(path);
+                        if (!reserve || !sceneLoader.applyOverlayFromText(*sceneData, *reserve, sceneError, true))
+                        {
+                            std::cerr << "Failed to load pack reserve from " << path << ": " << sceneError << '\n';
+                            return std::nullopt;
+                        }
+                    }
+                }
+
                 if (!sceneData->geometryFile.empty()
                     && toLowerCopy(sceneData->geometryFile) != toLowerCopy(map.fileName))
                 {
@@ -5240,6 +5258,14 @@ std::optional<MapAssetInfo> MapAssetLoader::load(
         }
     }
 
+    if (assetInfo.indoorMapDeltaData)
+    {
+        assetInfo.indoorMapDeltaData->doomfallDensity = companionLoadOptions.doomfallDensity;
+    }
+    if (assetInfo.outdoorMapDeltaData)
+    {
+        assetInfo.outdoorMapDeltaData->doomfallDensity = companionLoadOptions.doomfallDensity;
+    }
     if (assetInfo.indoorMapData)
     {
         assetInfo.layoutIdentity =
@@ -5249,6 +5275,14 @@ std::optional<MapAssetInfo> MapAssetLoader::load(
     {
         assetInfo.layoutIdentity =
             computeOutdoorMapLayoutIdentity(*assetInfo.outdoorMapData, assetInfo.outdoorMapDeltaData);
+
+        for (const OutdoorBModel &bmodel : assetInfo.outdoorMapData->bmodels)
+        {
+            for (const OutdoorBModelFace &face : bmodel.faces)
+            {
+                assetInfo.outdoorLayoutFaceAttributes.push_back(face.attributes);
+            }
+        }
     }
 
     logStageComplete("map asset load complete");

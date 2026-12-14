@@ -37,6 +37,10 @@ struct ItemGenerationRequest
     bool omnipotent = false;
     // The roll leaves a ruleset's bad-luck counters as they are (MAW: gear made for mercenaries on offer).
     bool sparesLuck = false;
+    // At grade six the ruleset spends the upgrade on rarity or enchantments instead.
+    bool upgradedAtCap = false;
+
+    void rollMonsterLootUpgrade(const DoomfallOptions &options, std::mt19937 &rng);
 };
 
 class ItemGenerator
@@ -70,6 +74,11 @@ public:
     // armour, jewellery, artifacts and relics only from those pools, everything else from anywhere. Random loot keeps
     // to them on maps that draw on the merged MM6-MM8 base (devdocs/LOOT_POOL.md). No pools allow everything.
     static bool shopPoolAllows(const ItemDefinition &entry, const std::vector<std::string> &worldPools);
+    // Whether random loot or a shop of the world may give the item while the Gameplay setting "MM6-MM8 loot from its
+    // own game only" is on (Party::ownGameLoot): the merged base's weapons, armour, jewellery and rare items only from
+    // the world's own rows (world.yml baseItemIds: MM6's on MM6 maps), everything else from anywhere. A world without
+    // those rows (MM9, Xeen) allows everything.
+    static bool ownGameAllows(const ItemDefinition &entry, const ItemTable &itemTable, const std::string &worldId);
     static std::optional<uint32_t> chooseRandomBaseItem(
         const ItemTable &itemTable,
         int treasureLevel,

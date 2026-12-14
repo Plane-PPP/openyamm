@@ -61,6 +61,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <span>
 #include <vector>
 
 namespace OpenYAMM::Game
@@ -69,7 +70,6 @@ namespace
 {
 // The weather sound with the camera under cover on an open-sky map (a house, a tunnel): muffled, as through walls.
 constexpr float CoveredWeatherAudibility = 0.3f;
-constexpr float IndoorCameraVerticalFovDegrees = 60.0f;
 constexpr uint8_t IndoorDirectionalLightmapStage = 3;
 constexpr uint64_t IndoorLightmapSamplerFlags = BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
@@ -869,7 +869,8 @@ std::array<IndoorVisibilityPlane, 4> buildIndoorBillboardFrustumPlanes(
     const bx::Vec3 &cameraPosition,
     float yawRadians,
     float pitchRadians,
-    float aspectRatio)
+    float aspectRatio,
+    float verticalFovDegrees)
 {
     const float cosPitch = std::cos(pitchRadians);
     const float sinPitch = std::sin(pitchRadians);
@@ -885,8 +886,7 @@ std::array<IndoorVisibilityPlane, 4> buildIndoorBillboardFrustumPlanes(
     }
 
     const bx::Vec3 correctedUp = vecNormalize(vecCross(right, forward));
-    constexpr float VerticalFovDegrees = 60.0f;
-    const float halfHeight = std::tan((VerticalFovDegrees * Pi / 180.0f) * 0.5f);
+    const float halfHeight = std::tan((verticalFovDegrees * Pi / 180.0f) * 0.5f);
     const float halfWidth = halfHeight * std::max(aspectRatio, 0.01f);
     const bx::Vec3 center = vecAdd(cameraPosition, forward);
     const bx::Vec3 rightOffset = vecScale(right, halfWidth);
@@ -4162,6 +4162,9 @@ void IndoorRenderer::render(
     // A playing cinematic draws the frame from its camera (devdocs/mm9_rework/MM9_CUTSCENES.md): its eye, angles and
     // field of view stand in for the party's for this render and are put back at its end; the party keeps its own.
     const CinematicRuntime &cinematic = gameSession.cinematicRuntime();
+    m_gameplayVerticalFovDegrees =
+        static_cast<float>(gameSession.gameplayScreenRuntime().settingsSnapshot().fieldOfViewDegrees);
+    m_viewVerticalFovDegrees = m_gameplayVerticalFovDegrees;
     m_viewShakeYawRadians = cinematic.shake().yawRadians();
     m_viewShakePitchRadians = cinematic.shake().pitchRadians();
 
@@ -4187,7 +4190,7 @@ void IndoorRenderer::render(
                 renderer.m_cameraPositionZ = (*saved)[2];
                 renderer.m_cameraYawRadians = (*saved)[3];
                 renderer.m_cameraPitchRadians = (*saved)[4];
-                renderer.m_viewVerticalFovDegrees = IndoorCameraVerticalFovDegrees;
+                renderer.m_viewVerticalFovDegrees = renderer.m_gameplayVerticalFovDegrees;
             }
 
             renderer.m_viewSectorOverride = -1;
@@ -4203,7 +4206,7 @@ void IndoorRenderer::render(
         m_cameraPositionZ = view->eye.z;
         m_cameraYawRadians = view->yawRadians;
         m_cameraPitchRadians = view->pitchRadians;
-        m_viewVerticalFovDegrees = view->verticalFovDegrees.value_or(IndoorCameraVerticalFovDegrees);
+        m_viewVerticalFovDegrees = view->verticalFovDegrees.value_or(m_gameplayVerticalFovDegrees);
 
         // The portal walk starts in the camera's own sector, not the party's (looked up again when the eye moves).
         if (m_pIndoorMapData != nullptr
@@ -4813,6 +4816,7 @@ void IndoorRenderer::render(
                 : actorIndex < mapDeltaData.actors.size() ? mapDeltaData.actors[actorIndex].sectorId : -1;
             return sectorVisibleForRuntimeBillboard(sectorId, &renderVisibleSectorMask);
         });
+        m_worldFxSystem.finishActorPoses(worldRuntime);
         m_worldFxSystem.setObjectModelVisibility([&](int16_t sectorId)
         {
             return sectorVisibleForRuntimeBillboard(sectorId, &renderVisibleSectorMask);
@@ -5069,7 +5073,9 @@ void IndoorRenderer::render(
         viewMatrix,
         eye,
         static_cast<float>(viewWidth) / static_cast<float>(viewHeight),
-        m_worldFxSystem.glowBillboards());
+        m_viewVerticalFovDegrees,
+        m_worldFxSystem.glowBillboards(),
+        m_worldFxSystem.spellGeometry());
     if (m_pAssetFileSystem != nullptr)
     {
         m_effectRenderer.render(
@@ -5079,10 +5085,12 @@ void IndoorRenderer::render(
             *m_pAssetFileSystem,
             translucentView,
             viewMatrix,
-            eye);
+            eye,
+            m_viewVerticalFovDegrees);
     }
     m_shieldDomeRenderer.render(translucentView, m_worldFxSystem.shieldDomes(), eye,
         m_worldFxSystem.shieldDomeTimeSeconds());
+    renderPendingSpellAreaMarker(gameSession, translucentView);
     if (weatherShown)
     {
         // No splashes yet: the indoor floor query is not wired to the weather (WeatherGroundQuery left empty).
@@ -5339,7 +5347,7 @@ IndoorRenderer::gameplayActorPickAtCursor(
     bx::mtxLookAt(viewMatrix, eye, at, up, bx::Handedness::Right);
     bx::mtxProj(
         projectionMatrix,
-        60.0f,
+        m_viewVerticalFovDegrees,
         aspectRatio,
         IndoorCameraNearClipDistance,
         cameraFarClipDistance(),
@@ -5659,7 +5667,7 @@ GameplayWorldPickRequest IndoorRenderer::buildGameplayWorldPickRequest(
     bx::mtxLookAt(viewMatrix, eye, at, up, bx::Handedness::Right);
     bx::mtxProj(
         projectionMatrix,
-        60.0f,
+        m_viewVerticalFovDegrees,
         aspectRatio,
         IndoorCameraNearClipDistance,
         cameraFarClipDistance(),
@@ -6612,7 +6620,7 @@ bool IndoorRenderer::projectGameplayWorldPointToScreen(
     bx::mtxLookAt(viewMatrix, eye, at, up, bx::Handedness::Right);
     bx::mtxProj(
         projectionMatrix,
-        IndoorCameraVerticalFovDegrees,
+        m_viewVerticalFovDegrees,
         aspectRatio,
         IndoorCameraNearClipDistance,
         cameraFarClipDistance(),
@@ -6675,7 +6683,7 @@ std::vector<size_t> IndoorRenderer::gameplayVisibleHostileActorIndices() const
     bx::mtxLookAt(viewMatrix, eye, at, up, bx::Handedness::Right);
     bx::mtxProj(
         projectionMatrix,
-        60.0f,
+        m_viewVerticalFovDegrees,
         aspectRatio,
         IndoorCameraNearClipDistance,
         cameraFarClipDistance(),
@@ -7225,7 +7233,7 @@ void IndoorRenderer::renderOpenSky(uint16_t viewId, const float *pViewMatrix, co
     SkyInputs inputs = {};
     if (m_pSceneRuntime != nullptr)
     {
-        inputs.gameMinutes = m_pSceneRuntime->worldRuntime().gameMinutes();
+        inputs.gameMinutes = m_pSceneRuntime->worldRuntime().shownGameMinutes();
         inputs.pCampaign = &m_pSceneRuntime->partyRuntime().party().campaign();
     }
     inputs.weatherSkyName = m_openSky.skyTexture;
@@ -7268,6 +7276,7 @@ void IndoorRenderer::shutdown()
     m_worldClipPlaneUniform = BGFX_INVALID_HANDLE;
     m_effectRenderer.shutdown(Engine::BgfxContext::isBgfxInitialized());
     m_shieldDomeRenderer.shutdown(Engine::BgfxContext::isBgfxInitialized());
+    m_spellAreaMarkerRenderer.shutdown(Engine::BgfxContext::isBgfxInitialized());
     m_modelRenderer.shutdown(Engine::BgfxContext::isBgfxInitialized());
     if (Engine::BgfxContext::isBgfxInitialized())
     {
@@ -8478,7 +8487,8 @@ void IndoorRenderer::renderDecorationBillboards(
         ? static_cast<float>(std::max(m_lastRenderWidth, 1)) / static_cast<float>(m_lastRenderHeight)
         : 1.0f;
     const std::array<IndoorVisibilityPlane, 4> frustumPlanes =
-        buildIndoorBillboardFrustumPlanes(cameraPosition, m_cameraYawRadians, m_cameraPitchRadians, aspectRatio);
+        buildIndoorBillboardFrustumPlanes(
+            cameraPosition, m_cameraYawRadians, m_cameraPitchRadians, aspectRatio, m_viewVerticalFovDegrees);
     std::optional<ViewFrustum> reflectionFrustum;
     if (pReflection != nullptr)
     {
@@ -8936,7 +8946,8 @@ void IndoorRenderer::renderActorPreviewBillboards(
         ? static_cast<float>(std::max(m_lastRenderWidth, 1)) / static_cast<float>(m_lastRenderHeight)
         : 1.0f;
     const std::array<IndoorVisibilityPlane, 4> frustumPlanes =
-        buildIndoorBillboardFrustumPlanes(cameraPosition, m_cameraYawRadians, m_cameraPitchRadians, aspectRatio);
+        buildIndoorBillboardFrustumPlanes(
+            cameraPosition, m_cameraYawRadians, m_cameraPitchRadians, aspectRatio, m_viewVerticalFovDegrees);
     std::optional<ViewFrustum> reflectionFrustum;
     if (pReflection != nullptr)
     {
@@ -8965,6 +8976,7 @@ void IndoorRenderer::renderActorPreviewBillboards(
         bool hasHealthBar = false;
         bool healthBarFocused = false;
         bool healthBarAttacking = false;
+        bool petHealthBar = false;
         uint16_t healthBarStandingFrame = 0;
         float questMarkerZ = 0.0f;
         uint64_t lightingCacheKey = 0;
@@ -9000,17 +9012,28 @@ void IndoorRenderer::renderActorPreviewBillboards(
     std::vector<BillboardDrawItem> drawItems;
     CombatActorHealthBarSelection healthBarSelection = {};
     const bool useRuntimeBillboards = mapDeltaData.has_value() && m_pSceneRuntime != nullptr;
-    // Offers a hostile actor in view a health bar.
+    // Offers a hostile actor or a Summoner's pet in view a health bar.
     const auto considerActorHealthBar =
         [&](BillboardDrawItem &drawItem, const IndoorWorldRuntime::MapActorAiState *pActorAiState)
         {
             const size_t actorIndex = drawItem.actorIndex;
             if (!renderCombatActorHealthBars
                 || pActorAiState == nullptr
-                || !pActorAiState->hostileToParty
                 || !mapDeltaData
                 || actorIndex >= mapDeltaData->actors.size()
                 || mapDeltaData->actors[actorIndex].hp <= 0)
+            {
+                return;
+            }
+            // The actor's record carries the pet mark, a co-op guest's replica too.
+            if (mapDeltaData->actors[actorIndex].petKind != SummonedPetKind::None)
+            {
+                drawItem.hasHealthBar = petHealthBarShown(pSettings->enemyHealthBarMode, drawItem.distanceSquared);
+                drawItem.petHealthBar = drawItem.hasHealthBar;
+                drawItem.healthBarFocused = focusedActor == actorIndex;
+                return;
+            }
+            if (!pActorAiState->hostileToParty)
             {
                 return;
             }
@@ -9549,7 +9572,7 @@ void IndoorRenderer::renderActorPreviewBillboards(
         {
             m_pendingEnemyHealthBars.push_back({item.actorIndex, {float(item.x), float(item.y), float(item.z)},
                 {float(item.x), float(item.y), item.questMarkerZ + 26.0f}, item.distanceSquared,
-                item.healthBarFocused, item.healthBarAttacking});
+                item.healthBarFocused, item.healthBarAttacking, item.petHealthBar});
         }
         else if (item.hasHealthBar && pGameSession != nullptr)
         {
@@ -9571,7 +9594,7 @@ void IndoorRenderer::renderActorPreviewBillboards(
             const float anchorZ = item.z + (standingTop * pStandingFrame->scale + 26.0f) * item.heightScale;
             m_pendingEnemyHealthBars.push_back({item.actorIndex, {float(item.x), float(item.y), float(item.z)},
                 {float(item.x), float(item.y), anchorZ}, item.distanceSquared,
-                item.healthBarFocused, item.healthBarAttacking});
+                item.healthBarFocused, item.healthBarAttacking, item.petHealthBar});
         }
     }
 
@@ -9589,6 +9612,7 @@ void IndoorRenderer::renderActorPreviewBillboards(
         {Mm9QuestMarkerState::Trainer},
     }};
 
+    // Only actors carry a marker in the world; house doors with a hand-in show it on the journal map alone.
     const bool hasVisibleQuestMarker =
         pGameSession != nullptr
         && pSettings != nullptr
@@ -9636,12 +9660,10 @@ void IndoorRenderer::renderActorPreviewBillboards(
 
             const float scale = questMarkerWorldScale(distance);
             const float halfExtent = questMarkerHalfExtent(scale);
-            const bx::Vec3 origin = {
-                static_cast<float>(drawItem.x),
-                static_cast<float>(drawItem.y),
-                drawItem.questMarkerZ + questMarkerOriginOffset(scale),
-            };
-            const bx::Vec3 center = transformIndoorPoint(origin, pViewMatrix);
+            const bx::Vec3 center = transformIndoorPoint(
+                {static_cast<float>(drawItem.x), static_cast<float>(drawItem.y),
+                    drawItem.questMarkerZ + questMarkerOriginOffset(scale)},
+                pViewMatrix);
             const bx::Vec3 right = {halfExtent, 0.0f, 0.0f};
             const bx::Vec3 up = {0.0f, halfExtent, 0.0f};
             std::vector<LitBillboardVertex> &vertices = batchIterator->vertices;
@@ -9709,6 +9731,38 @@ void IndoorRenderer::renderActorPreviewBillboards(
         bgfx::setUniform(m_billboardFogDistancesUniformHandle, fogDistances);
         bgfx::setState(IndoorBillboardOverlayDrawState);
         bgfx::submit(viewId, m_billboardProgramHandle);
+    }
+}
+
+void IndoorRenderer::renderPendingSpellAreaMarker(GameSession &gameSession, uint16_t viewId)
+{
+    const GameplayScreenState::PendingSpellTargetState &pendingSpellCast =
+        gameSession.gameplayScreenState().pendingSpellTarget();
+    const GameplayInputFrame *pInputFrame = gameSession.currentGameplayInputFrame();
+
+    if (!pendingSpellCast.active || pInputFrame == nullptr)
+    {
+        return;
+    }
+
+    const std::optional<GameplaySpellTargetingOverlayRenderer::AreaMarkerVisualPolicy> markerPolicy =
+        GameplaySpellTargetingOverlayRenderer::resolveAreaMarkerVisualPolicy(
+            pendingSpellCast, gameSession.gameplayScreenRuntime().partyReadOnly());
+
+    if (!markerPolicy)
+    {
+        return;
+    }
+
+    const std::optional<bx::Vec3> targetPoint = pendingSpellCast.hasSelectedGroundTargetPoint
+        ? std::optional<bx::Vec3>(bx::Vec3{pendingSpellCast.selectedGroundTargetX,
+            pendingSpellCast.selectedGroundTargetY, pendingSpellCast.selectedGroundTargetZ})
+        : gameplayGroundTargetPoint(pInputFrame->pointerX, pInputFrame->pointerY);
+
+    if (targetPoint)
+    {
+        // BLV floors are flat where a spell lands: the disc lies at the picked point's height.
+        m_spellAreaMarkerRenderer.render(viewId, *markerPolicy, *targetPoint, m_elapsedTime, {}, true);
     }
 }
 
@@ -9843,7 +9897,8 @@ void IndoorRenderer::renderSpriteObjectBillboards(
         ? static_cast<float>(std::max(m_lastRenderWidth, 1)) / static_cast<float>(m_lastRenderHeight)
         : 1.0f;
     const std::array<IndoorVisibilityPlane, 4> frustumPlanes =
-        buildIndoorBillboardFrustumPlanes(cameraPosition, m_cameraYawRadians, m_cameraPitchRadians, aspectRatio);
+        buildIndoorBillboardFrustumPlanes(
+            cameraPosition, m_cameraYawRadians, m_cameraPitchRadians, aspectRatio, m_viewVerticalFovDegrees);
     const auto spriteBillboardVisible =
         [&frustumPlanes](float x, float y, float z,
             const SpriteFrameEntry &frame,
@@ -11751,7 +11806,9 @@ void IndoorRenderer::applyScriptedFog()
 
 void IndoorRenderer::updateFrameDaylightAndFog()
 {
-    const float gameMinutes = m_pSceneRuntime != nullptr ? m_pSceneRuntime->worldRuntime().gameMinutes() : 9.0f * 60.0f;
+    // The shown clock (weather.yml hold_time, W-1): a held hour keeps the open sky's light and fog.
+    const float gameMinutes =
+        m_pSceneRuntime != nullptr ? float(m_pSceneRuntime->worldRuntime().shownGameMinutes()) : 9.0f * 60.0f;
     if (!m_mistSetting)
     {
         m_frameSurroundings.mist = {};

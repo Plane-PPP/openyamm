@@ -109,6 +109,16 @@ std::optional<float> ClassRules::unstuckLift(double) const
     return std::nullopt;
 }
 
+bool ClassRules::hasUnstuck() const
+{
+    return false;
+}
+
+bool ClassRules::talentsActive() const
+{
+    return false;
+}
+
 std::optional<std::string> ClassRules::partyCharge(Party &, IGameplayWorldRuntime &, std::optional<size_t>) const
 {
     return std::nullopt;

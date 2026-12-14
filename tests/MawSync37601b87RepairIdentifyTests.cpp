@@ -13,8 +13,10 @@
 #include "game/rules/maw/MawRules.h"
 #include "game/tables/ItemTable.h"
 #include "tests/RegressionGameData.h"
+#include "tests/SaveIndoorResetCarryCuts.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -160,6 +162,71 @@ std::vector<uint8_t> savedBytes(const GameSaveData &save, const std::string &nam
     std::vector<uint8_t> bytes = readBytes(path);
     std::filesystem::remove(path);
     return bytes;
+}
+
+// Where the save holds what versions 211 and 212 added (each world's Time Stop, every member's daily spell casts and
+// day, and its spell cooldowns): the bytes that differ from the same save with the first ones set, and each
+// member's empty cooldown list (its count, eight zero bytes) right after its day.
+std::vector<size_t> timeStopOffsets(const GameSaveData &save, const std::vector<uint8_t> &bytes)
+{
+    GameSaveData marked = save;
+    const float timeMarker = std::bit_cast<float>(0x3f3f3f3fu);
+
+    for (TimeStopState *pTimeStop : {&marked.outdoorWorld.timeStop, &marked.indoorScene.worldRuntime.timeStop})
+    {
+        pTimeStop->remainingSeconds = timeMarker;
+        pTimeStop->totalSeconds = timeMarker;
+        pTimeStop->casterMemberIndex = 0x01010101u;
+    }
+
+    for (Character &member : marked.party.members)
+    {
+        member.armageddonCastsToday = 1;
+        member.timeStopCastsToday = 1;
+        member.dailySpellDay = 0x01010101;
+    }
+
+    const std::vector<uint8_t> markedBytes = savedBytes(marked, "211_marked");
+    REQUIRE_EQ(markedBytes.size(), bytes.size());
+    std::vector<size_t> offsets;
+
+    for (size_t index = 0; index < bytes.size(); ++index)
+    {
+        if (bytes[index] != markedBytes[index])
+        {
+            offsets.push_back(index);
+        }
+    }
+
+    REQUIRE_EQ(offsets.size(), 2 * (2 * sizeof(float) + sizeof(uint32_t))
+        + save.party.members.size() * (2 * sizeof(uint8_t) + sizeof(int32_t)));
+    // A member's daily casts and day are a run of six bytes (a world's Time Stop one of twelve).
+    std::vector<size_t> cooldownCounts;
+
+    for (size_t first = 0; first < offsets.size();)
+    {
+        size_t last = first;
+
+        while (last + 1 < offsets.size() && offsets[last + 1] == offsets[last] + 1)
+        {
+            ++last;
+        }
+
+        if (last - first + 1 == 2 * sizeof(uint8_t) + sizeof(int32_t))
+        {
+            for (size_t byte = 1; byte <= sizeof(uint64_t); ++byte)
+            {
+                REQUIRE_EQ(bytes[offsets[last] + byte], 0);
+                cooldownCounts.push_back(offsets[last] + byte);
+            }
+        }
+
+        first = last + 1;
+    }
+
+    REQUIRE_EQ(cooldownCounts.size(), save.party.members.size() * sizeof(uint64_t));
+    offsets.insert(offsets.end(), cooldownCounts.begin(), cooldownCounts.end());
+    return offsets;
 }
 
 std::optional<GameSaveData> loadBytes(const std::vector<uint8_t> &bytes, const std::string &name)
@@ -446,16 +513,16 @@ TEST_CASE("Pandora's Cube clears an item's repair and identify failures (E4)")
     CHECK_EQ(refined.target.rulesetFields.failedIdentifies, 0);
 }
 
-TEST_CASE("Minotaur v209 keeps an item's repair and identify failures; a Minotaur v207 save reads them as none (E4)")
+TEST_CASE("Minotaur v231 keeps an item's repair and identify failures; a Minotaur v207 save reads them as none (E4)")
 {
     const GameSaveData save = saveWithFailures(5, 2);
-    std::vector<uint8_t> bytes = savedBytes(save, "209");
+    std::vector<uint8_t> bytes = savedBytes(save, "231");
     uint32_t version = 0;
     REQUIRE_GT(bytes.size(), 12u);
     std::memcpy(&version, bytes.data() + 8, sizeof(version));
-    CHECK_EQ(version, 209u);
+    CHECK_EQ(version, 231u);
 
-    const std::optional<GameSaveData> restored = loadBytes(bytes, "209_load");
+    const std::optional<GameSaveData> restored = loadBytes(bytes, "231_load");
     REQUIRE(restored.has_value());
     CHECK_EQ(restored->heldInventoryItem.rulesetFields.failedRepairs, 5);
     CHECK_EQ(restored->heldInventoryItem.rulesetFields.failedIdentifies, 2);
@@ -464,7 +531,7 @@ TEST_CASE("Minotaur v209 keeps an item's repair and identify failures; a Minotau
     CHECK_EQ(restored->party.members[0].equipmentRuntime.mainHand.rulesetFields.failedIdentifies, 2);
 
     // A Minotaur v207 save (schema 206) is the same save without the two counts: the bytes that differ from a save with none.
-    const std::vector<uint8_t> without = savedBytes(saveWithFailures(0, 0), "209_none");
+    const std::vector<uint8_t> without = savedBytes(saveWithFailures(0, 0), "231_none");
     REQUIRE_EQ(without.size(), bytes.size());
     std::vector<size_t> counts;
 
@@ -479,12 +546,19 @@ TEST_CASE("Minotaur v209 keeps an item's repair and identify failures; a Minotau
     REQUIRE_EQ(counts.size(), 4u);
     CHECK_EQ(counts[1], counts[0] + 1);
     CHECK_EQ(counts[3], counts[2] + 1);
+    // Nor what versions 211 and 214 added.
+    std::vector<size_t> cuts = timeStopOffsets(save, bytes);
+    cuts.insert(cuts.end(), counts.begin(), counts.end());
+    const std::vector<size_t> resetCarryBytes = SaveIndoorResetCarryCuts::offsets(save);
+    cuts.insert(cuts.end(), resetCarryBytes.begin(), resetCarryBytes.end());
+    std::sort(cuts.rbegin(), cuts.rend());
 
-    for (auto offset = counts.rbegin(); offset != counts.rend(); ++offset)
+    for (const size_t offset : cuts)
     {
-        bytes.erase(bytes.begin() + std::ptrdiff_t(*offset));
+        bytes.erase(bytes.begin() + std::ptrdiff_t(offset));
     }
 
+    SaveIndoorResetCarryCuts::eraseDoomfall(save, bytes);
     const uint32_t previousVersion = 207;
     std::memcpy(bytes.data() + 8, &previousVersion, sizeof(previousVersion));
     const std::optional<GameSaveData> old = loadBytes(bytes, "207_load");

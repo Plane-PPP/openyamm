@@ -1726,7 +1726,8 @@ void ActorBehaviorRuntime::applyFrameResult(IGameplayWorldRuntime &world, const 
                 }
                 else
                 {
-                    world.pushActor(command.targetActorIndex, dx / length, dy / length, command.seconds);
+                    world.pushActor(command.targetActorIndex, dx / length, dy / length, command.seconds,
+                        ActorPushStagger::Force);
                 }
 
                 break;
@@ -2029,6 +2030,20 @@ bool ActorBehaviorRuntime::trigger(size_t actorIndex, const std::string &message
     return true;
 }
 
+bool ActorBehaviorRuntime::chargeEnded(size_t actorIndex, bool hit)
+{
+    const auto iterator = m_instances.find(actorIndex);
+
+    if (iterator == m_instances.end() || iterator->second.state.deathHandled)
+    {
+        return false;
+    }
+
+    iterator->second.mm9.events.push_back(
+        {"onChargeEnd", ActorAiTargetKind::None, static_cast<size_t>(-1), hit ? "hit" : "miss"});
+    return true;
+}
+
 const std::vector<ActorBehaviorAiActorView> &ActorBehaviorRuntime::aiActors() const
 {
     return m_aiActors;
@@ -2210,6 +2225,11 @@ void ActorBehaviorRuntime::applyMm9AiProfile(ActorAiFacts &actor) const
         actor.tactics.evadeSeconds = placed.evadeMaxSeconds > 0.0f ? placed.evadeMinSeconds : 2.0f;
         actor.tactics.evadeSecondsMax = placed.evadeMaxSeconds;
     }
+}
+
+bool ActorBehaviorRuntime::needsBackgroundFacts(int16_t monsterId) const
+{
+    return !m_instances.empty() || (m_pCatalog && m_pCatalog->hasTacticsOrProfile(monsterId));
 }
 
 const Mm9AiProfile *ActorBehaviorRuntime::mm9LoopProfile(int16_t monsterId, bool standInCivilian) const
@@ -2937,6 +2957,12 @@ void ActorBehaviorRuntime::updateInstance(
         else if (event.handler == "onAttackDone")
         {
             call("onAttackDone", nullptr, 0, {});
+        }
+        else if (event.handler == "onChargeEnd")
+        {
+            // Kore E-3: true when the dash struck the party, false when it missed (a wall, a ledge, its length).
+            call("onChargeEnd", nullptr, 1,
+                [&event](lua_State *pLuaState) { lua_pushboolean(pLuaState, event.text == "hit" ? 1 : 0); });
         }
         else
         {

@@ -344,6 +344,7 @@ TEST_CASE("MAW's inspect panel: level, 95 % damage ranges after the viewer's def
 {
     MawRules rules(RulesetOptions{}, MawMapLevels{});
     Party party = mawParty(rules, 1);
+    rules.gameRules().experience.prepareNewParty(party);
     MonsterTable::MonsterStatsEntry stats;
     stats.attack1Type = "Phys";
     stats.attack2Type = "Fire";
@@ -379,9 +380,9 @@ TEST_CASE("MAW's inspect panel: level, 95 % damage ranges after the viewer's def
     CHECK_EQ(raw.spellDamage, std::to_string(int(mawRound(fireball - halfWidth))) + "-"
             + std::to_string(int(mawRound(fireball + halfWidth))));
 
-    // Special attack, the viewer's share of the kill (one member: all of it, by HP over a member-level monster's),
+    // Special attack, the viewer's share of the kill (a fifth, by HP over a member-level monster's),
     // and the spear stack.
-    const MawMemberKillExperience share = mawMemberKillExperience(rules, party.members()[0], 1, 1000, 5000);
+    const MawMemberKillExperience share = mawMemberKillExperience(rules, party.members()[0], 1, 200, 5000);
     REQUIRE_GE(raw.effectLines.size(), 3u);
     CHECK_EQ(raw.effectLines[0], "Special: Poison 2");
     CHECK_EQ(raw.effectLines[1], "Experience: " + std::to_string(int64_t(mawRound(share.award))));
@@ -698,7 +699,7 @@ TEST_CASE("MAW gem popups give the tier and the caps by item class (L7.5)")
     REQUIRE_MESSAGE(crafting.loadFromYaml(read("assets_dev/engine/rulesets/maw/data/crafting.yml"), error), error);
     MawRules rules(RulesetOptions{}, MawMapLevels{}, MawItemData{}, MawPromotionData{}, std::move(crafting), texts);
 
-    // Tier 20 on a x1 item reaches the Primordial maximum (125 up to Hell), two-handed weapons twice that.
+    // Tier 20 reaches half of the new cap. Tier 40 reaches the full 250.
     InventoryItem gem;
     gem.objectDescriptionId = 1060;
     const std::optional<std::string> text = rules.gameRules().items.itemDescription(gem, nullptr);
@@ -761,6 +762,24 @@ TEST_CASE("MAW seals spellbooks found outside shops; a reader with the mastery o
     REQUIRE(items.openSealedItem(book, reader));
     CHECK_EQ(book.objectDescriptionId, 405);
     CHECK_EQ(book.rulesetFields.craftState, 0);
+
+    // The Arcane books (all three world copies) seal into the tenth book, 980, and open with Arcane Magic.
+    InventoryItem reaver = rolled(2206, ItemGenerationMode::ChestLoot);
+    CHECK_EQ(reaver.objectDescriptionId, 980);
+    CHECK_EQ(reaver.rulesetFields.craftState, 2206);
+    CHECK_EQ(rolled(2223, ItemGenerationMode::MonsterLoot).objectDescriptionId, 980);
+    CHECK_EQ(rolled(2224, ItemGenerationMode::Generic).objectDescriptionId, 980);
+    CHECK_EQ(rolled(2206, ItemGenerationMode::Shop).objectDescriptionId, 2206);
+    const std::optional<std::string> arcaneText = items.itemDescription(reaver, nullptr);
+    REQUIRE(arcaneText.has_value());
+    CHECK_NE(arcaneText->find("You need at least Expert skill in Arcane Magic to open the book"), std::string::npos);
+    Character arcanist;
+    arcanist.skills["ArcaneMagic"] = {"ArcaneMagic", 4, SkillMastery::Normal};
+    CHECK_FALSE(items.openSealedItem(reaver, arcanist));
+    CHECK_FALSE(items.openSealedItem(reaver, reader));
+    arcanist.skills["ArcaneMagic"].mastery = SkillMastery::Expert;
+    REQUIRE(items.openSealedItem(reaver, arcanist));
+    CHECK_EQ(reaver.objectDescriptionId, 2206);
 
     // Without an item table nothing opens and the description is the plain one.
     MawRules bare(RulesetOptions{}, MawMapLevels{});
@@ -1627,6 +1646,14 @@ TEST_CASE("MAW Insanity: spellbooks cost more in shops by their place, training 
     CHECK_EQ(price(insanity, book(410)), 20 * price(plain, book(410)));
     // MM6's thirteen books share places: the 13th Fire book (Incinerate, 1914) is the 11th.
     CHECK_EQ(price(insanity, book(1914)), 20 * price(plain, book(1914)));
+    // Arcane, each world copy by its place: Magic Arrow x1, Arcane Missiles (6th) x5, Mana Storm (10th) x10, Time Stop
+    // (MM8 2212, MM7 2223, MM6 2234) x20.
+    CHECK_EQ(price(insanity, book(2202)), price(plain, book(2202)));
+    CHECK_EQ(price(insanity, book(2207)), 5 * price(plain, book(2207)));
+    CHECK_EQ(price(insanity, book(2222)), 10 * price(plain, book(2222)));
+    CHECK_EQ(price(insanity, book(2212)), 20 * price(plain, book(2212)));
+    CHECK_EQ(price(insanity, book(2223)), 20 * price(plain, book(2223)));
+    CHECK_EQ(price(insanity, book(2234)), 20 * price(plain, book(2234)));
 
     Character trainee;
     trainee.level = 50;
@@ -1699,9 +1726,12 @@ TEST_CASE("MAW prices a world's spellbook as its own book of the same spell")
     const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
     REQUIRE(assetFileSystem.initialize(sourceRoot, sourceRoot / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1));
     ItemTable itemTable;
-    // MAW's Meteor Shower book (408) at MAW's price; MM9's (10909) and a world book whose spell has no MAW book row.
-    REQUIRE(itemTable.load(
-        assetFileSystem, {row(408, "40000", "S9"), row(10909, "2000", "S9"), row(10910, "3000", "S10")}, {}));
+    // MAW's Meteor Shower book (408) at MAW's price; MM9's (10909) and a world book whose spell has no MAW book row;
+    // the Arcane Power Draw: the MM8 book (2209) at MAW's price and MM9's (10896).
+    REQUIRE(itemTable.load(assetFileSystem,
+        {row(408, "40000", "S9"), row(10909, "2000", "S9"), row(10910, "3000", "S10"), row(2209, "12000", "S140"),
+            row(10896, "5000", "S140"), row(2250, "400", "S167"), row(10885, "1500", "S167")},
+        {}));
 
     RulesetOptions insanityOptions;
     insanityOptions.challengeMode = RulesetChallengeMode::RoadToInsanity;
@@ -1726,6 +1756,14 @@ TEST_CASE("MAW prices a world's spellbook as its own book of the same spell")
     // Road to Insanity's multiplier (the 9th of its school, x10) applies on top, as to MAW's own book.
     CHECK_EQ(price(insanity, 10909), price(insanity, 408));
     CHECK_EQ(price(insanity, 10909), 10 * price(plain, 408));
+    // An Arcane world book takes the MM8 Arcane book's price, and the multiplier of its place (Power Draw, 8th: x10).
+    CHECK_EQ(price(plain, 10896), price(plain, 2209));
+    CHECK_EQ(price(insanity, 10896), 10 * price(plain, 2209));
+    // MM9's Create Food uses the MAW price and progression of the restored MM8 book.
+    CHECK_EQ(price(plain, 10885), price(plain, 2250));
+    CHECK_EQ(price(insanity, 10885), price(insanity, 2250));
+    CHECK_EQ(plain.gameRules().items.itemValue(item(10885), *itemTable.get(10885), nullptr, nullptr, 1),
+        plain.gameRules().items.itemValue(item(2250), *itemTable.get(2250), nullptr, nullptr, 1));
     // Without a MAW book of that spell the world's book keeps its own value.
     CHECK_EQ(price(plain, 10910), standardGameRules().items.shopBuyValue(item(10910), *itemTable.get(10910),
         nullptr, nullptr));

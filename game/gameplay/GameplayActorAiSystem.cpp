@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <utility>
 
 namespace OpenYAMM::Game
 {
@@ -662,6 +663,56 @@ bool attackAbilityIsSpell(GameplayActorAttackAbility ability)
     return ability == GameplayActorAttackAbility::Spell1 || ability == GameplayActorAttackAbility::Spell2;
 }
 
+// Arcane Silence stops the ability: a spell, or an attack whose missile is magical; blows and arrows still work.
+bool abilityBlockedBySpellSilence(
+    GameplayActorAttackAbility ability,
+    const GameplayActorAttackConstraintState &constraints)
+{
+    if (!constraints.spellSilenced)
+    {
+        return false;
+    }
+
+    switch (ability)
+    {
+        case GameplayActorAttackAbility::Attack1:
+            return constraints.attack1IsRanged && constraints.attack1IsMagical;
+        case GameplayActorAttackAbility::Attack2:
+            return constraints.attack2IsRanged && constraints.attack2IsMagical;
+        case GameplayActorAttackAbility::Spell1:
+        case GameplayActorAttackAbility::Spell2:
+            return true;
+    }
+
+    return false;
+}
+
+// While Arcane Silence holds, a monster's magical missile becomes a blow of the same dice, physical: a caster whose
+// only attack is magic (a Sorcerer's bolt) closes in and strikes instead of standing with nothing it may use.
+void silencedMagicalShotsBecomeBlows(ActorStatsFacts &stats)
+{
+    GameplayActorAttackConstraintState &constraints = stats.attackConstraints;
+
+    if (!constraints.spellSilenced)
+    {
+        return;
+    }
+
+    if (constraints.attack1IsRanged && constraints.attack1IsMagical)
+    {
+        constraints.attack1IsRanged = false;
+        constraints.attack1IsMagical = false;
+        stats.attack1DamageType = CombatDamageType::Physical;
+    }
+
+    if (constraints.attack2IsRanged && constraints.attack2IsMagical)
+    {
+        constraints.attack2IsRanged = false;
+        constraints.attack2IsMagical = false;
+        stats.attack2DamageType = CombatDamageType::Physical;
+    }
+}
+
 float monsterBuffDurationHours(float hours)
 {
     return hours * 3600.0f;
@@ -878,7 +929,8 @@ bool monsterSpellIsOkToCast(
     const ActorStatusFacts &status,
     const ActorPartyFacts &party)
 {
-    if (spellName.empty())
+    // Arcane Silence: no spell at all.
+    if (spellName.empty() || status.spellEffects.arcane.silenceRemainingSeconds > 0.0f)
     {
         return false;
     }
@@ -1217,7 +1269,7 @@ GameplayActorAttackAbility resolveAttackAbilityConstraints(
     }
 
     if (constraints.blindActive || constraints.darkGraspActive || constraints.silenced
-        || !constraints.rangedCommitAllowed)
+        || !constraints.rangedCommitAllowed || abilityBlockedBySpellSilence(chosenAbility, constraints))
     {
         return fallbackMeleeAttackAbility(chosenAbility, constraints, attack2Chance);
     }
@@ -1364,7 +1416,8 @@ CombatAbilityChoiceResult chooseCombatAbility(const CombatAbilityChoiceInput &in
     result.ability = chosenAbility;
     result.abilityIsRanged =
         resolvedAbilityIsRanged
-        && !hardRangedAbilityBlocked;
+        && !hardRangedAbilityBlocked
+        && !abilityBlockedBySpellSilence(chosenAbility, constraintState);
     result.abilityIsMelee = !resolvedAbilityIsRanged;
     result.stationaryOrTooCloseForRangedPursuit =
         result.abilityIsRanged
@@ -4710,12 +4763,14 @@ std::optional<GameplayActorAttackAbility> mm9RangedAbility(
     }
 
     // The physical shot (kind 2) fires Projectile1 and needs attack 2's damage: a row with attack 1 alone never shoots.
-    if (constraints.attack1IsRanged && actor.stats.attack2Damage.diceRolls > 0)
+    // Arcane Silence keeps a magical missile back.
+    if (constraints.attack1IsRanged && actor.stats.attack2Damage.diceRolls > 0
+        && !abilityBlockedBySpellSilence(GameplayActorAttackAbility::Attack1, constraints))
     {
         return GameplayActorAttackAbility::Attack1;
     }
 
-    if (constraints.attack2IsRanged)
+    if (constraints.attack2IsRanged && !abilityBlockedBySpellSilence(GameplayActorAttackAbility::Attack2, constraints))
     {
         return GameplayActorAttackAbility::Attack2;
     }
@@ -6783,9 +6838,11 @@ bool AI_Mm9ScriptedEngage(ActorAiCommandContext &ai)
     ai.resetAnimationOnChange();
 
     // A script's spell needs one the monster may cast here (a map's ward against monster magic).
-    const bool scriptSpellRefused = script.attack && attackAbilityIsSpell(*script.attack)
-        && !(*script.attack == GameplayActorAttackAbility::Spell1 ? actor.stats.spell1CastSupported
-                                                                  : actor.stats.spell2CastSupported);
+    const bool scriptSpellRefused = script.attack
+        && ((attackAbilityIsSpell(*script.attack)
+                && !(*script.attack == GameplayActorAttackAbility::Spell1 ? actor.stats.spell1CastSupported
+                                                                          : actor.stats.spell2CastSupported))
+            || abilityBlockedBySpellSilence(*script.attack, actor.stats.attackConstraints));
 
     if (script.attack && !scriptSpellRefused && actorAttackReady(actor, frame))
     {
@@ -8737,6 +8794,15 @@ bool AI_ApplyStatusState(ActorAiCommandContext &ai)
 
     const GameplayActorService actorService = {};
     const float animationTimeTicks = ageActorAnimationTimeTicks(actor, *pFrame);
+    // The spell effects run down in every status frame, a stun's or a hit reaction's too: frozen while a stun held the
+    // monster, the stun's own timer lost one step per flinch and stunned it again, a 0.5 s stun (Silence breaking a
+    // cast) lasting about 15 s. Turn-based combat runs them down once per turn
+    // (IGameplayWorldRuntime::advanceTurnBasedWorldTime).
+    GameplayActorSpellEffectState spellEffects = actor.status.spellEffects;
+    const float spellEffectSeconds =
+        pFrame->turnBased.mode == ActorTurnBasedMode::RealTime ? pFrame->fixedStepSeconds : 0.0f;
+    actorService.updateSpellEffectTimers(spellEffects, spellEffectSeconds, actor.status.defaultHostileToParty);
+    ai.setSpellEffects(spellEffects);
 
     const ActorStatusFrameOutcome currentStatusFrame = resolveActorStatusFrame(
         actor.runtime.motionState == ActorAiMotionState::Stunned,
@@ -8765,13 +8831,6 @@ bool AI_ApplyStatusState(ActorAiCommandContext &ai)
         AI_ClearMovement(ai);
         return true;
     }
-
-    // Turn-based combat runs spell effects down once per turn (IGameplayWorldRuntime::advanceTurnBasedWorldTime).
-    GameplayActorSpellEffectState spellEffects = actor.status.spellEffects;
-    const float spellEffectSeconds =
-        pFrame->turnBased.mode == ActorTurnBasedMode::RealTime ? pFrame->fixedStepSeconds : 0.0f;
-    actorService.updateSpellEffectTimers(spellEffects, spellEffectSeconds, actor.status.defaultHostileToParty);
-    ai.setSpellEffects(spellEffects);
 
     const ActorStatusFrameOutcome updatedStatusFrame = resolveActorStatusFrame(
         false,
@@ -8970,14 +9029,20 @@ void AI_RandomMove(ActorAiCommandContext &ai, float moveDirectionX, float moveDi
     }
 }
 
+void holdIdle(ActorAiUpdate &update, ActorAiAnimationState animation)
+{
+    update.state.motionState = ActorAiMotionState::Standing;
+    update.animation.animationState = animation == ActorAiAnimationState::Bored
+        ? ActorAiAnimationState::Bored : ActorAiAnimationState::Standing;
+    update.movementIntent.action = ActorAiMovementAction::Stand;
+    update.movementIntent.moveDirectionX = 0.0f;
+    update.movementIntent.moveDirectionY = 0.0f;
+    update.movementIntent.clearVelocity = true;
+}
+
 void AI_HoldIdle(ActorAiCommandContext &ai)
 {
-    ai.setMotionState(ActorAiMotionState::Standing);
-    ai.setAnimationState(ai.actor().runtime.animationState == ActorAiAnimationState::Bored
-        ? ActorAiAnimationState::Bored : ActorAiAnimationState::Standing);
-    ai.setMovementAction(ActorAiMovementAction::Stand);
-    ai.clearMovementDirection();
-    ai.clearVelocity();
+    holdIdle(ai.update(), ai.actor().runtime.animationState);
 }
 
 void AI_StartIdleStand(ActorAiCommandContext &ai)
@@ -9494,6 +9559,7 @@ ActorAiUpdate updateActorSteps(ActorAiFacts &actorFacts, const ActorAiFrameFacts
 ActorAiUpdate updateActor(const ActorAiFacts &actor, const ActorAiFrameFacts &frame)
 {
     ActorAiFacts actorFacts = actor;
+    silencedMagicalShotsBecomeBlows(actorFacts.stats);
 
     // An MM9 monster's loop starts each step; a dormant one rests until it wakes (AI_Mm9Dormant).
     if (mm9LoopActive(actorFacts, &frame) && !isDeadOrDying(actorFacts) && actorFacts.movement.dormant
@@ -9563,10 +9629,8 @@ ActorAiUpdate updateActorSteps(ActorAiFacts &actorFacts, const ActorAiFrameFacts
     return AI_ActiveBehavior(actorFacts, frame, statusContinuation, hasTarget);
 }
 
-void appendActorUpdate(ActorAiFrameResult &result, const ActorAiUpdate &update)
+void appendActorUpdate(ActorAiFrameResult &result, ActorAiUpdate &&update)
 {
-    result.actorUpdates.push_back(update);
-
     if (update.attackRequest)
     {
         if (update.attackRequest->kind == ActorAiAttackRequestKind::RangedProjectile
@@ -9604,6 +9668,7 @@ void appendActorUpdate(ActorAiFrameResult &result, const ActorAiUpdate &update)
     {
         result.spawnRequests.push_back(*update.spawnRequest);
     }
+    result.actorUpdates.push_back(std::move(update));
 }
 
 // A post's leash travels with the step to the world (keepStepOnLeash), which steers last; a script's walk is free of it.
@@ -9652,7 +9717,7 @@ void updateBackgroundActors(const ActorAiFrameFacts &facts, ActorAiFrameResult &
             AI_Mm9DeathSpawn(actor, update);
         }
 
-        appendActorUpdate(result, update);
+        appendActorUpdate(result, std::move(update));
     }
 }
 
@@ -9663,7 +9728,7 @@ void updateActiveActors(const ActorAiFrameFacts &facts, ActorAiFrameResult &resu
         result.activeActorIndices.push_back(actor.actorIndex);
         ActorAiUpdate update = updateActor(actor, facts);
         attachPostLeash(actor, update);
-        appendActorUpdate(result, update);
+        appendActorUpdate(result, std::move(update));
     }
 }
 
@@ -9680,6 +9745,36 @@ ActorAiUpdate updateActorAfterWorldMovementInternal(const ActorAiFacts &actor)
 
     return ai.finish();
 }
+}
+
+bool BackgroundIdleSteps::hold(size_t actorIndex, const ActorAiFrameFacts &frame,
+    ActorAiAnimationState animation, float actionSeconds, float animationTicks)
+{
+    // On the expiry tick updateBackgroundActor must choose the next action, facing and fidget as usual.
+    if (actionSeconds <= frame.fixedStepSeconds || frame.turnBased.mode != ActorTurnBasedMode::RealTime
+        || (animation != ActorAiAnimationState::Standing && animation != ActorAiAnimationState::Bored))
+    {
+        return false;
+    }
+    m_holds.push_back({actorIndex, frame.backgroundActors.size(), animation,
+        actionSeconds - frame.fixedStepSeconds, animationTicks + frame.fixedStepSeconds * ActorAiTicksPerSecond});
+    return true;
+}
+
+const ActorAiUpdate *BackgroundIdleSteps::next(const ActorAiFrameResult &result)
+{
+    // updateActors visits background actors in collection order before any active actor.
+    if (m_holdIndex < m_holds.size() && m_holds[m_holdIndex].precedingUpdates == m_updateIndex)
+    {
+        const Hold &hold = m_holds[m_holdIndex++];
+        m_stand.actorIndex = hold.actorIndex;
+        m_stand.state.actionSeconds = hold.seconds;
+        m_stand.state.idleDecisionSeconds = hold.seconds;
+        m_stand.animation.animationTimeTicks = hold.ticks;
+        holdIdle(m_stand, hold.animation);
+        return &m_stand;
+    }
+    return m_updateIndex < result.actorUpdates.size() ? &result.actorUpdates[m_updateIndex++] : nullptr;
 }
 
 ActorAiFrameResult GameplayActorAiSystem::updateActors(const ActorAiFrameFacts &facts) const
@@ -9704,6 +9799,8 @@ ActorAiFrameResult GameplayActorAiSystem::updateActors(const ActorAiFrameFacts &
     }
 
     ActorAiFrameResult result = {};
+    result.actorUpdates.reserve(facts.backgroundActors.size() + facts.activeActors.size());
+    result.activeActorIndices.reserve(facts.activeActors.size());
 
     if (facts.turnBased.mode == ActorTurnBasedMode::Hold)
     {

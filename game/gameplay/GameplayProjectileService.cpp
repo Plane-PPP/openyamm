@@ -14,6 +14,7 @@
 #include "game/rules/GameRules.h"
 #include "game/StringUtils.h"
 #include "game/party/SpellIds.h"
+#include "game/rules/ArcaneSpellRules.h"
 #include "game/tables/ObjectTable.h"
 #include "game/tables/SpellTable.h"
 #include "game/tables/SpriteTables.h"
@@ -416,9 +417,12 @@ int fireSpikeDamageDiceSidesForMastery(uint32_t skillMastery)
     }
 }
 
-int rollFireSpikeDamage(uint32_t skillLevel, uint32_t skillMastery, uint32_t seed)
+// A floor trap's damage: skill dice, d6 to d10 with the mastery for Fire Spike, d6 for Warding Rune.
+int rollFireSpikeDamage(uint32_t spellId, uint32_t skillLevel, uint32_t skillMastery, uint32_t seed)
 {
-    const int diceSides = fireSpikeDamageDiceSidesForMastery(skillMastery);
+    const int diceSides = spellIdFromValue(spellId) == SpellId::ArcaneWardingRune
+        ? ArcaneSpell::RuneDamageDiceSides
+        : fireSpikeDamageDiceSidesForMastery(skillMastery);
     const uint32_t diceCount = std::max<uint32_t>(1, skillLevel);
     std::mt19937 rng(seed);
     std::uniform_int_distribution<int> distribution(1, diceSides);
@@ -562,6 +566,8 @@ GameplayProjectileService::ProjectileSpawnResult GameplayProjectileService::spaw
         projectile.shieldTier = request.shieldTier;
         projectile.shieldModifiers = request.shieldModifiers;
         projectile.weakerOfPhysicalAndFire = request.weakerOfPhysicalAndFire;
+        projectile.infusionDamage = request.infusionDamage;
+        projectile.infusionType = request.infusionType;
         projectile.explosionRadius = request.explosionRadius;
         projectile.blastMinimumDamage = request.blastMinimumDamage;
         projectile.blastMaximumDamage = request.blastMaximumDamage;
@@ -623,6 +629,10 @@ GameplayProjectileService::ProjectileSpawnResult GameplayProjectileService::spaw
     projectile.y = request.sourceY + directionY * spawnForwardOffset;
     projectile.z = request.sourceZ + directionZ * spawnForwardOffset;
     float speed = request.definition.speed;
+    if (isSpellId(projectile.spellId, SpellId::SpiritArrow))
+    {
+        speed *= 1.0f + 0.25f * float(std::clamp(int(request.skillMastery) - 1, 0, 3));
+    }
     projectile.lifetimeTicks = request.definition.lifetimeTicks;
 
     if (!request.eventMissile && request.speedMultiplier > 1.0f)
@@ -660,6 +670,8 @@ GameplayProjectileService::ProjectileSpawnResult GameplayProjectileService::spaw
     projectile.shieldTier = request.shieldTier;
     projectile.shieldModifiers = request.shieldModifiers;
     projectile.weakerOfPhysicalAndFire = request.weakerOfPhysicalAndFire;
+    projectile.infusionDamage = request.infusionDamage;
+    projectile.infusionType = request.infusionType;
     projectile.explosionRadius = request.explosionRadius;
     projectile.blastMinimumDamage = request.blastMinimumDamage;
     projectile.blastMaximumDamage = request.blastMaximumDamage;
@@ -1580,6 +1592,7 @@ GameplayProjectileService::buildProjectileReleaseAudioRequest(
 
     ProjectileAudioRequest request = {};
     request.soundId = static_cast<uint32_t>(projectile.effectSoundId);
+    request.mergeNearby = isSpellId(projectile.spellId, SpellId::FireBlast);
     request.sourceId = projectile.sourceId;
     request.x = x;
     request.y = y;
@@ -1623,6 +1636,7 @@ GameplayProjectileService::buildProjectileImpactAudioRequest(
         projectile.impactSoundIdOverride != 0
             ? projectile.impactSoundIdOverride
             : static_cast<uint32_t>(projectile.effectSoundId + 1);
+    request.mergeNearby = isSpellId(projectile.spellId, SpellId::FireBlast);
     request.sourceId = projectile.sourceId;
     request.x = x;
     request.y = y;
@@ -2630,6 +2644,7 @@ std::optional<GameplayProjectileService::ProjectileWardBlock> GameplayProjectile
 bool GameplayProjectileService::canProjectileCollideWithParty(const ProjectileState &projectile) const
 {
     return projectile.sourceKind != ProjectileState::SourceKind::Party
+        && !blastSparesParties(projectile)
         && (!projectile.eventMissile || projectile.eventMissileStrikesParty);
 }
 
@@ -2691,13 +2706,7 @@ bool GameplayProjectileService::canProjectileCollideWithActor(
         return false;
     }
 
-    if (projectile.sourceKind != ProjectileState::SourceKind::Party
-        && actorFacts.friendlyToProjectileSource)
-    {
-        return false;
-    }
-
-    return true;
+    return !actorFacts.friendlyToProjectileSource;
 }
 
 uint32_t GameplayProjectileService::fireSpikeLimitForMastery(uint32_t skillMastery)
@@ -2721,14 +2730,21 @@ GameplayProjectileService::FireSpikeTrapSpawnResult GameplayProjectileService::b
     const FireSpikeTrapSpawnLimitInput &input)
 {
     FireSpikeTrapSpawnResult result = {};
-    result.activeLimit = fireSpikeLimitForMastery(input.skillMastery);
+    const bool rune = spellIdFromValue(input.spellId) == SpellId::ArcaneWardingRune;
+    result.activeLimit = rune
+        ? ArcaneSpell::runeLimit(static_cast<SkillMastery>(input.skillMastery))
+        : fireSpikeLimitForMastery(input.skillMastery);
+    const bool replaceOldest = input.replaceOldest || rune;
     std::vector<uint32_t> casterTrapIds;
 
+    // The caster's own traps of this spell: a co-op player's member counts apart from another player's.
     for (const FireSpikeActiveTrapFacts &trap : input.traps)
     {
         if (trap.expired
             || trap.sourceKind != input.sourceKind
-            || trap.sourcePartyMemberIndex != input.sourcePartyMemberIndex)
+            || trap.sourcePartyMemberIndex != input.sourcePartyMemberIndex
+            || trap.sourcePlayer != input.sourcePlayer
+            || trap.spellId != input.spellId)
         {
             continue;
         }
@@ -2738,7 +2754,7 @@ GameplayProjectileService::FireSpikeTrapSpawnResult GameplayProjectileService::b
     }
 
     // Making room: the oldest spikes go, enough to leave space for one more, also past the limit.
-    if (input.replaceOldest && result.activeCount >= result.activeLimit)
+    if (replaceOldest && result.activeCount >= result.activeLimit)
     {
         std::sort(casterTrapIds.begin(), casterTrapIds.end());
         casterTrapIds.resize(result.activeCount - result.activeLimit + 1);
@@ -2769,12 +2785,35 @@ bool GameplayProjectileService::fireSpikeTrapReaches(
 {
     const float deltaX = actor.x - input.x;
     const float deltaY = actor.y - input.y;
-    const float triggerRadius =
-        static_cast<float>(std::max<uint16_t>(actor.radius, 24))
-        + static_cast<float>(std::max<uint16_t>(input.trapRadius, 24))
-        + 48.0f;
+    const float triggerRadius = spellIdFromValue(input.spellId) == SpellId::ArcaneWardingRune
+        ? ArcaneSpell::RuneTriggerRange + static_cast<float>(actor.radius)
+        : static_cast<float>(std::max<uint16_t>(actor.radius, 24))
+            + static_cast<float>(std::max<uint16_t>(input.trapRadius, 24))
+            + 48.0f;
 
     if (deltaX * deltaX + deltaY * deltaY > triggerRadius * triggerRadius)
+    {
+        return false;
+    }
+
+    const float actorCenterZ = actor.z + static_cast<float>(actor.height) * 0.5f;
+    return std::abs(actorCenterZ - input.z) <= static_cast<float>(std::max<uint16_t>(actor.height, 128));
+}
+
+bool GameplayProjectileService::fireSpikeTrapBlastReaches(
+    const FireSpikeTrapTriggerInput &input,
+    const FireSpikeTrapActorFacts &actor)
+{
+    if (spellIdFromValue(input.spellId) != SpellId::ArcaneWardingRune)
+    {
+        return fireSpikeTrapReaches(input, actor);
+    }
+
+    const float deltaX = actor.x - input.x;
+    const float deltaY = actor.y - input.y;
+    const float blastRadius = ArcaneSpell::RuneBlastRadius + static_cast<float>(actor.radius);
+
+    if (deltaX * deltaX + deltaY * deltaY > blastRadius * blastRadius)
     {
         return false;
     }
@@ -2789,27 +2828,20 @@ GameplayProjectileService::buildFireSpikeTrapTrigger(
 {
     FireSpikeTrapTriggerResult result = {};
     float bestDistanceSquared = std::numeric_limits<float>::max();
-
-    for (const FireSpikeTrapActorFacts &actor : input.actors)
+    const auto canStrike = [&input](const FireSpikeTrapActorFacts &actor)
     {
         if (actor.unavailableForCombat || actor.blockedFromTrap)
         {
-            continue;
+            return false;
         }
 
-        if (input.sourceKind == ProjectileState::SourceKind::Party)
-        {
-            if (!actor.hostileToParty)
-            {
-                continue;
-            }
-        }
-        else if (actor.friendlyToTrapSource)
-        {
-            continue;
-        }
+        return input.sourceKind == ProjectileState::SourceKind::Party ? actor.hostileToParty
+                                                                      : !actor.friendlyToTrapSource;
+    };
 
-        if (!fireSpikeTrapReaches(input, actor))
+    for (const FireSpikeTrapActorFacts &actor : input.actors)
+    {
+        if (!canStrike(actor) || !fireSpikeTrapReaches(input, actor))
         {
             continue;
         }
@@ -2829,10 +2861,27 @@ GameplayProjectileService::buildFireSpikeTrapTrigger(
 
     if (result.triggered)
     {
-        result.damage = rollFireSpikeDamage(
-            input.skillLevel,
-            input.skillMastery,
-            input.trapId ^ static_cast<uint32_t>(result.actorId * 2654435761u));
+        const auto roll = [&input](uint32_t actorId)
+        {
+            return rollFireSpikeDamage(
+                input.spellId,
+                input.skillLevel,
+                input.skillMastery,
+                input.trapId ^ static_cast<uint32_t>(actorId * 2654435761u));
+        };
+        result.damage = roll(result.actorId);
+        result.hits.push_back({result.actorIndex, result.actorId, result.damage});
+
+        // A Warding Rune's blast strikes every creature in its reach besides the one that set it off.
+        for (const FireSpikeTrapActorFacts &actor : input.actors)
+        {
+            if (spellIdFromValue(input.spellId) == SpellId::ArcaneWardingRune && actor.actorIndex != result.actorIndex
+                && canStrike(actor) && fireSpikeTrapBlastReaches(input, actor))
+            {
+                result.hits.push_back({actor.actorIndex, actor.actorId, roll(actor.actorId)});
+            }
+        }
+
         result.applyActorImpact = true;
         result.spawnImpactVisual = true;
         result.expireTrap = true;
@@ -3109,28 +3158,53 @@ void GameplayProjectileService::addPartyArrowElements(
     const ItemTable *pItemTable,
     std::mt19937 &rng)
 {
-    if (source.pAttacker == nullptr
-        || pParty == nullptr
-        || projectile.spellId != 0
-        || projectile.damageType == CombatDamageType::Irresistible
-        || !pParty->rules().combat.addsWeaponElementalDamage())
+    if (source.pAttacker == nullptr || pParty == nullptr || projectile.spellId != 0)
     {
         return;
     }
 
-    const ElementalDamageBonuses enchantDamage = ItemEnchantRuntime::rollCharacterAttackElementalDamage(
-        *source.pAttacker,
-        CharacterAttackMode::Bow,
-        pItemTable,
-        pParty->specialItemEnchantTable(),
-        rng);
-    ElementalDamageBonuses elements = enchantDamage;
-    elements +=
-        ItemEnchantRuntime::characterWeaponDamageElements(*source.pAttacker, CharacterAttackMode::Bow, pItemTable);
+    // The Marksman's Elemental infusion (ClassWeapons::applyShotPassives) under every ruleset, arrow or blaster shot.
+    ElementalDamageBonuses infusion;
+
+    if (projectile.infusionDamage > 0)
+    {
+        switch (projectile.infusionType)
+        {
+            case CombatDamageType::Fire: infusion.fire = projectile.infusionDamage; break;
+            case CombatDamageType::Air: infusion.air = projectile.infusionDamage; break;
+            case CombatDamageType::Water: infusion.water = projectile.infusionDamage; break;
+            case CombatDamageType::Earth: infusion.earth = projectile.infusionDamage; break;
+            case CombatDamageType::Body: infusion.body = projectile.infusionDamage; break;
+            case CombatDamageType::Light: infusion.light = projectile.infusionDamage; break;
+            case CombatDamageType::Dark: infusion.dark = projectile.infusionDamage; break;
+            default: break;
+        }
+    }
+
+    // Rules whose hit already holds the weapon's elements (Standard) count them in the damage too; MAW resists them
+    // apart and adds them after the boss affixes.
+    const bool addsElements = pParty->rules().combat.addsWeaponElementalDamage();
+    ElementalDamageBonuses enchantDamage;
+    ElementalDamageBonuses elements;
+
+    if (addsElements && projectile.damageType != CombatDamageType::Irresistible)
+    {
+        enchantDamage = ItemEnchantRuntime::rollCharacterAttackElementalDamage(
+            *source.pAttacker,
+            CharacterAttackMode::Bow,
+            pItemTable,
+            pParty->specialItemEnchantTable(),
+            rng);
+        elements = enchantDamage;
+        elements +=
+            ItemEnchantRuntime::characterWeaponDamageElements(*source.pAttacker, CharacterAttackMode::Bow, pItemTable);
+    }
+
+    elements += infusion;
 
     if (elements.total() > 0)
     {
-        source.addedElementalDamage = enchantDamage.total();
+        source.addedElementalDamage = addsElements ? enchantDamage.total() + infusion.total() : 0;
         source.weaponElements = elements;
     }
 }

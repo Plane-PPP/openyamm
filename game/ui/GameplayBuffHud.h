@@ -6,6 +6,9 @@
 #include "game/ui/GameplayOverlayTypes.h"
 #include <algorithm>
 #include <array>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace OpenYAMM::Game
@@ -161,7 +164,8 @@ inline constexpr std::array<GameplayBuffHudDefinition, PartyBuffCount> GameplayB
     // MM9's own indicator (worlds/mm9/icons_x2): the buff exists only in that world.
     {Engine::trNoop("Fleet Foot").data(), "fleetfoot01", GameplayBuffPresentation::Movement},
     // Hesper's Ember Skin (engine/icons_x2 lavawalk01-08): only Hesper's font gives it.
-    {Engine::trNoop("Lava Walk").data(), "lavawalk01", GameplayBuffPresentation::Movement}
+    {Engine::trNoop("Lava Walk").data(), "lavawalk01", GameplayBuffPresentation::Movement},
+    {Engine::trNoop("Guardian Angel").data(), "obsidian_buff_guardian_angel", GameplayBuffPresentation::Movement}
 }};
 
 inline const char *gameplayBuffPanelLayoutId(GameplayBuffPresentation presentation)
@@ -180,7 +184,37 @@ struct GameplayMovementIndicator
 {
     const char *pLayoutId = nullptr;
     PartyBuffId buff = PartyBuffId::Fly;
+    const char *pAnimation = nullptr;
+
+    bool visible(const Party &party) const
+    {
+        const PartyBuffState *pBuff = party.partyBuff(buff);
+        // Levitate grants Water Walk too. Only a separate Water Walk cast gets its own icon.
+        return pBuff && (buff != PartyBuffId::WaterWalk || pBuff->spellId != spellIdValue(SpellId::Levitate));
+    }
 };
+
+// The same order drives the party bar, the solo frame and pointer targets.
+inline constexpr GameplayMovementIndicator GameplayMovementIndicators[] = {
+    {"OutdoorFlyBuffIcon", PartyBuffId::Fly, "spell21"},
+    {"OutdoorLevitateBuffIcon", PartyBuffId::Levitate, "sp109"},
+    {"OutdoorWaterWalkBuffIcon", PartyBuffId::WaterWalk, "spell27"},
+    {"OutdoorFleetFootBuffIcon", PartyBuffId::FleetFoot, "fleetfoot"},
+    {"OutdoorLavaWalkBuffIcon", PartyBuffId::LavaWalk, "lavawalk"},
+    {"OutdoorGuardianAngelBuffIcon", PartyBuffId::GuardianAngel},
+};
+
+inline const GameplayMovementIndicator *findGameplayMovementIndicator(std::string_view layoutId)
+{
+    for (const GameplayMovementIndicator &indicator : GameplayMovementIndicators)
+    {
+        if (layoutId == indicator.pLayoutId)
+        {
+            return &indicator;
+        }
+    }
+    return nullptr;
+}
 
 // Fly and Wizard Eye warn before they end (OY-508): in their last ten game minutes their indicator (Fly's icon, Wizard
 // Eye's skull layer) blinks, half a real second on and half off (15 game seconds each). Only the drawing of those
@@ -199,40 +233,16 @@ inline bool gameplayBuffIndicatorLit(const Party &party, PartyBuffId buff)
         || int(pBuff->remainingSeconds / 15.0f) % 2 == 0;
 }
 
-// The movement indicators beside the skull, left to right without gaps: Fly, Levitate, Water Walk, MM9's Fleet Foot
-// and Hesper's Lava Walk, each while active. Levitate applies Water Walk too; that one is Levitate's own and shows
-// only as Levitate (the buff keeps the spell that applied it last, so a Water Walk cast afterwards shows).
 inline std::vector<GameplayMovementIndicator> gameplayMovementIndicators(const Party &party)
 {
     std::vector<GameplayMovementIndicator> indicators;
-
-    if (party.hasPartyBuff(PartyBuffId::Fly))
+    for (const GameplayMovementIndicator &indicator : GameplayMovementIndicators)
     {
-        indicators.push_back({"OutdoorFlyBuffIcon", PartyBuffId::Fly});
+        if (indicator.visible(party))
+        {
+            indicators.push_back(indicator);
+        }
     }
-
-    if (party.hasPartyBuff(PartyBuffId::Levitate))
-    {
-        indicators.push_back({"OutdoorLevitateBuffIcon", PartyBuffId::Levitate});
-    }
-
-    const PartyBuffState *pWaterWalk = party.partyBuff(PartyBuffId::WaterWalk);
-
-    if (pWaterWalk != nullptr && pWaterWalk->active() && pWaterWalk->spellId != spellIdValue(SpellId::Levitate))
-    {
-        indicators.push_back({"OutdoorWaterWalkBuffIcon", PartyBuffId::WaterWalk});
-    }
-
-    if (party.hasPartyBuff(PartyBuffId::FleetFoot))
-    {
-        indicators.push_back({"OutdoorFleetFootBuffIcon", PartyBuffId::FleetFoot});
-    }
-
-    if (party.hasPartyBuff(PartyBuffId::LavaWalk))
-    {
-        indicators.push_back({"OutdoorLavaWalkBuffIcon", PartyBuffId::LavaWalk});
-    }
-
     return indicators;
 }
 
@@ -292,6 +302,17 @@ std::vector<GameplayAuraLine> gameplayUnslottedAuraLines(
     const SpellTable *pSpellTable);
 std::optional<GameplayBuffHudEntry> gameplayMovementBuffAtPoint(GameplayScreenRuntime &context,
     int width, int height, float x, float y);
+// A buff's time as a short tag: "2h", "8m", "45s" (rounded up).
+std::string gameplayBuffShortTime(float remainingSeconds);
+// The skull and armour-doll panels are medallions on the minimap's left rim (MinimapClusterLayout.h), each shown
+// while a buff of its own is active.
+bool gameplayBuffMedallionShown(const Party &party, GameplayBuffPresentation presentation);
+// The medallion's buff that ends soonest within GameplayBuffExpiryWarningSeconds (a held aura never ends), if any:
+// its rim turns amber and a tag under it shows that buff's time.
+std::optional<PartyBuffId> gameplayBuffMedallionExpiring(const Party &party, GameplayBuffPresentation presentation);
+// The shown medallion's rect when the point is inside its circle.
+std::optional<GameplayResolvedHudLayoutElement> gameplayBuffMedallionAt(GameplayScreenRuntime &context,
+    const Party &party, GameplayBuffPresentation presentation, int width, int height, float x, float y);
 void renderGameplayBuffHud(GameplayScreenRuntime &context, int width, int height);
 GameplayHudPointerTarget gameplayBuffHudTarget(GameplayScreenRuntime &context,
     int width, int height, float x, float y);

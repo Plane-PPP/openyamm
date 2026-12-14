@@ -3,6 +3,7 @@
 #include "game/party/InventoryItem.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -51,6 +52,15 @@ struct WorldCompletionRecord
 class CampaignState
 {
 public:
+    struct TempleVisit
+    {
+        std::string mapFileName;
+        int32_t x = 0;
+        int32_t y = 0;
+        int32_t z = 0;
+        int32_t directionYawUnits = 0;
+    };
+
     struct HouseStockState
     {
         uint32_t houseId = 0;
@@ -89,6 +99,7 @@ public:
         std::unordered_set<uint32_t> unavailableNpcIds;
         // Saved where the party's pouches are, as the third of them (SaveGame.cpp, readPouches).
         std::vector<InventoryItem> questPouch;
+        std::optional<TempleVisit> lastTemple;
     };
 
     Snapshot snapshot() const;
@@ -99,8 +110,8 @@ public:
 
     bool hasQuestBit(uint32_t questBitId) const;
     void setQuestBit(uint32_t questBitId, bool value);
-    // Counts up with every quest bit that changes and every restore or reset; dialogue eligibility caches read it
-    // through Party::dialogueEligibilityRevision.
+    // Counts up with every quest bit that changes, every NPC topic, house or availability change and every restore or
+    // reset; dialogue eligibility caches (the quest markers) read it through Party::dialogueEligibilityRevision.
     uint64_t questRevision() const;
     bool hasAutonote(uint32_t autonoteId) const;
     void setAutonote(uint32_t autonoteId, bool value);
@@ -138,6 +149,8 @@ public:
     int32_t continentReputation(uint32_t continentId) const;
     void setContinentReputation(uint32_t continentId, int32_t value);
 
+    const std::optional<TempleVisit> &lastTemple() const;
+    void recordTempleVisit(const TempleVisit &visit);
     uint32_t houseStockSeed() const;
     HouseStockState *houseStockState(uint32_t houseId);
     const HouseStockState *houseStockState(uint32_t houseId) const;
@@ -171,6 +184,7 @@ public:
     void clearWorldCompletionsUntracked();
 
 private:
+    std::optional<TempleVisit> m_lastTemple;
     uint32_t m_houseStockSeed = 0;
     std::unordered_set<uint32_t> m_foundArtifactItems;
     std::unordered_set<uint32_t> m_arcomageWonHouseIds;

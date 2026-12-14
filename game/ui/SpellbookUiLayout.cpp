@@ -3,19 +3,29 @@
 #include "engine/Localization.h"
 #include "game/party/Party.h"
 #include "game/party/SpellIds.h"
+#include "game/party/SpellSchool.h"
 #include "game/rules/GameRules.h"
 #include "game/rules/SpellRules.h"
 
+#include <algorithm>
 #include <array>
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace OpenYAMM::Game
 {
+SpellbookSchoolUiDefinition::SpellbookSchoolUiDefinition(SpellbookSchool school, const char *page, const char *button,
+    uint32_t first, uint32_t count, SpellbookTabColumn column)
+    : school(school), pPageLayoutId(page), pButtonLayoutId(button), firstSpellId(first),
+      spellIds(schoolSpellIds(first, first + count - 1)), column(column)
+{
+}
+
 namespace
 {
-constexpr std::array<SpellbookSchoolUiDefinition, 12> SpellbookSchoolUiDefinitions = {{
+const std::array<SpellbookSchoolUiDefinition, SpellbookSchoolCount> SpellbookSchoolUiDefinitions = {{
     {SpellbookSchool::Fire, "SpellbookPageFire", "SpellbookSchoolButtonFire", spellIdValue(SpellId::TorchLight), 11},
     {SpellbookSchool::Air, "SpellbookPageAir", "SpellbookSchoolButtonAir", spellIdValue(SpellId::WizardEye), 11},
     {SpellbookSchool::Water, "SpellbookPageWater", "SpellbookSchoolButtonWater", spellIdValue(SpellId::Awaken), 11},
@@ -46,10 +56,42 @@ constexpr std::array<SpellbookSchoolUiDefinition, 12> SpellbookSchoolUiDefinitio
         4
     },
     {SpellbookSchool::Dragon, "SpellbookPageDragon", "SpellbookSchoolButtonDragon", spellIdValue(SpellId::Fear), 4},
+    {
+        SpellbookSchool::Arcane,
+        "SpellbookPageArcane",
+        "SpellbookSchoolButtonArcane",
+        spellIdValue(SpellId::ArcaneMagicArrow),
+        11,
+        SpellbookTabColumn::Left
+    },
+    {
+        SpellbookSchool::Summoning,
+        "SpellbookPageSummoning",
+        "SpellbookSchoolButtonSummoning",
+        spellIdValue(SpellId::SummonBeast),
+        11,
+        SpellbookTabColumn::Left
+    },
+    {
+        SpellbookSchool::Fury,
+        "SpellbookPageFury",
+        "SpellbookSchoolButtonFury",
+        spellIdValue(SpellId::FuryCleave),
+        3,
+        SpellbookTabColumn::Left
+    },
+    {
+        SpellbookSchool::Runes,
+        "SpellbookPageRunes",
+        "SpellbookSchoolButtonRunes",
+        spellIdValue(SpellId::RunesThunderRune),
+        3,
+        SpellbookTabColumn::Left
+    },
 }};
 }
 
-const std::array<SpellbookSchoolUiDefinition, 12> &spellbookSchoolUiDefinitions()
+const std::array<SpellbookSchoolUiDefinition, SpellbookSchoolCount> &spellbookSchoolUiDefinitions()
 {
     return SpellbookSchoolUiDefinitions;
 }
@@ -69,9 +111,12 @@ const SpellbookSchoolUiDefinition *findSpellbookSchoolUiDefinition(SpellbookScho
 
 const SpellbookSchoolUiDefinition *findSpellbookSchoolUiDefinitionForSpellId(uint32_t spellId)
 {
+    // A solo page's class ability is on the page of the place it takes.
+    spellId = classAbilityPageSlotSpell(spellId);
+
     for (const SpellbookSchoolUiDefinition &definition : SpellbookSchoolUiDefinitions)
     {
-        if (spellId >= definition.firstSpellId && spellId < definition.firstSpellId + definition.spellCount)
+        if (std::ranges::find(definition.spellIds, spellId) != definition.spellIds.end())
         {
             return &definition;
         }
@@ -103,15 +148,57 @@ const char *spellbookSchoolDisplayName(SpellbookSchool school)
             return Engine::trNoop("Light Magic").data();
         case SpellbookSchool::Dark:
             return Engine::trNoop("Dark Magic").data();
+        case SpellbookSchool::Arcane:
+            return Engine::trNoop("Arcane Magic").data();
         case SpellbookSchool::DarkElf:
             return Engine::trNoop("Dark Elf Ability").data();
         case SpellbookSchool::Vampire:
             return Engine::trNoop("Vampire Ability").data();
         case SpellbookSchool::Dragon:
             return Engine::trNoop("Dragon Ability").data();
+        case SpellbookSchool::Summoning:
+            return Engine::trNoop("Summoning").data();
+        case SpellbookSchool::Fury:
+            return Engine::trNoop("Fury").data();
+        case SpellbookSchool::Runes:
+            return Engine::trNoop("Runes").data();
     }
 
     return "";
+}
+
+std::string spellbookSpellLayoutIdForSpell(uint32_t spellId)
+{
+    if (isSpellId(spellId, SpellId::FuryTerrify))
+    {
+        return "SpellbookPageFurySpellTerrify";
+    }
+
+    if (isSpellId(spellId, SpellId::FuryWhirlwind))
+    {
+        return "SpellbookPageFurySpellWhirlwind";
+    }
+
+    const SpellbookSchoolUiDefinition *pDefinition = findSpellbookSchoolUiDefinitionForSpellId(spellId);
+    if (pDefinition == nullptr)
+    {
+        return {};
+    }
+    const auto &ids = pDefinition->spellIds;
+    return spellbookSpellLayoutId(pDefinition->school, uint32_t(std::ranges::find(ids, spellId) - ids.begin()) + 1);
+}
+
+uint32_t spellbookPlaceSpellId(uint32_t placeSpellId, const std::function<bool(uint32_t)> &knowsSpell)
+{
+    for (const uint32_t spellId : classAbilitySpellIds())
+    {
+        if (spellId != placeSpellId && classAbilityPageSlotSpell(spellId) == placeSpellId && knowsSpell(spellId))
+        {
+            return spellId;
+        }
+    }
+
+    return placeSpellId;
 }
 
 std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal)
@@ -136,7 +223,7 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
 
     if (school == SpellbookSchool::Fire)
     {
-        static constexpr std::array<const char *, 11> suffixes = {{
+        static constexpr std::array<const char *, 13> suffixes = {{
             "Torchlight",
             "Firebolt",
             "Fireresistance",
@@ -148,6 +235,8 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
             "Meteorshower",
             "Inferno",
             "Incinerate",
+            "Ringoffire",
+            "Fireblast",
         }};
 
         return spellLayoutIdForSuffixes(suffixes);
@@ -212,7 +301,7 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
 
     if (school == SpellbookSchool::Spirit)
     {
-        static constexpr std::array<const char *, 11> suffixes = {{
+        static constexpr std::array<const char *, 13> suffixes = {{
             "Detectlife",
             "Bless",
             "Fate",
@@ -224,6 +313,8 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
             "Raisedead",
             "Sharedlife",
             "Resurrection",
+            "Spiritarrow",
+            "Guardianangel",
         }};
 
         return spellLayoutIdForSuffixes(suffixes);
@@ -269,7 +360,7 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
 
     if (school == SpellbookSchool::Light)
     {
-        static constexpr std::array<const char *, 11> suffixes = {{
+        static constexpr std::array<const char *, 12> suffixes = {{
             "Lightbolt",
             "Destroyundead",
             "Dispelmagic",
@@ -281,6 +372,7 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
             "Hourofpower",
             "Sunray",
             "Divineintervention",
+            "Createfood",
         }};
 
         return spellLayoutIdForSuffixes(suffixes);
@@ -288,7 +380,7 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
 
     if (school == SpellbookSchool::Dark)
     {
-        static constexpr std::array<const char *, 11> suffixes = {{
+        static constexpr std::array<const char *, 13> suffixes = {{
             "Reanimate",
             "Toxiccloud",
             "Vampiricweapon",
@@ -300,6 +392,68 @@ std::string spellbookSpellLayoutId(SpellbookSchool school, uint32_t spellOrdinal
             "Dragonbreath",
             "Armageddon",
             "Souldrinker",
+            "Fingerofdeath",
+            "Moonray",
+        }};
+
+        return spellLayoutIdForSuffixes(suffixes);
+    }
+
+    if (school == SpellbookSchool::Arcane)
+    {
+        static constexpr std::array<const char *, 11> suffixes = {{
+            "Magicarrow",
+            "Forcewave",
+            "Silence",
+            "Arcanemark",
+            "Spellreaver",
+            "Arcanemissiles",
+            "Wardingrune",
+            "Powerdraw",
+            "Arcanecage",
+            "Manastorm",
+            "Timestop",
+        }};
+
+        return spellLayoutIdForSuffixes(suffixes);
+    }
+
+    if (school == SpellbookSchool::Summoning)
+    {
+        static constexpr std::array<const char *, 11> suffixes = {{
+            "Summonbeast",
+            "Wardally",
+            "Mendally",
+            "Summonfiend",
+            "Empowerally",
+            "Swap",
+            "Spiritlink",
+            "Bulwark",
+            "Sacrificeally",
+            "Conjureswarm",
+            "Greatersummoning",
+        }};
+
+        return spellLayoutIdForSuffixes(suffixes);
+    }
+
+    if (school == SpellbookSchool::Fury)
+    {
+        static constexpr std::array<const char *, 3> suffixes = {{
+            "Cleave",
+            "Secondwind",
+            "Frenzy",
+        }};
+
+        return spellLayoutIdForSuffixes(suffixes);
+    }
+
+    if (school == SpellbookSchool::Runes)
+    {
+        static constexpr std::array<const char *, 3> suffixes = {{
+            "Thunderrune",
+            "Thunderbolt",
+            "Thunderclap",
         }};
 
         return spellLayoutIdForSuffixes(suffixes);
@@ -359,20 +513,111 @@ const SpellbookSkinPage *activeSpellbookSkinPage(const Party *pParty, SpellbookS
     return pSkin != nullptr && pDefinition != nullptr ? pSkin->page(pDefinition->firstSpellId) : nullptr;
 }
 
+namespace
+{
+// A tab column of the 640 x 480 book: its tabs' left edge and size, the first tab's top and the column's end.
+struct SpellbookTabColumnGeometry
+{
+    float x = 0;
+    float tabWidth = 0;
+    float tabHeight = 0;
+    float top = 0;
+    float bottomLimit = 0;
+};
+
+// The right column: the original 48 x 39 tabs at the book's right edge, the first 2 from the top, one every 39;
+// twelve fit the 480 book.
+constexpr SpellbookTabColumnGeometry RightTabColumn = {640 - 48, 48, 39, 2, 478};
+// The left column: the left page's edge strip (the book's left 38, the tab's flat side 2 over the page's edge), from
+// the top to the book's buttons (the Battle Orders button's top is 294); eight 40 x 35 tabs fit.
+constexpr SpellbookTabColumnGeometry LeftTabColumn = {0, 40, 35, 2, 292};
+
+const SpellbookTabColumnGeometry &tabColumnGeometry(SpellbookTabColumn column)
+{
+    return column == SpellbookTabColumn::Left ? LeftTabColumn : RightTabColumn;
+}
+
+// Tabs of one column at places 0, 1, 2... (a place is a tab's height); places past the column's end close it up
+// evenly. Appended to tabs.
+void placeTabs(
+    const std::vector<std::pair<SpellbookSkinTab, size_t>> &tabsAtPlaces,
+    SpellbookTabColumn column,
+    std::vector<SpellbookSkinTab> &tabs)
+{
+    const SpellbookTabColumnGeometry &geometry = tabColumnGeometry(column);
+    size_t lastPlace = 0;
+
+    for (const auto &[tab, place] : tabsAtPlaces)
+    {
+        lastPlace = std::max(lastPlace, place);
+    }
+
+    const float fullPitchBottom = geometry.top + geometry.tabHeight * float(lastPlace + 1);
+    const float pitch = fullPitchBottom <= geometry.bottomLimit || lastPlace == 0
+        ? geometry.tabHeight
+        : (geometry.bottomLimit - geometry.top - geometry.tabHeight) / float(lastPlace);
+
+    for (const auto &[tab, place] : tabsAtPlaces)
+    {
+        SpellbookSkinTab placed = tab;
+        placed.rect = {geometry.x, geometry.top + pitch * float(place), geometry.tabWidth, geometry.tabHeight};
+        tabs.push_back(placed);
+    }
+}
+
+// Both columns, the right one first.
+std::vector<SpellbookSkinTab> placedTabs(
+    const std::vector<std::pair<SpellbookSkinTab, size_t>> &rightTabs,
+    const std::vector<std::pair<SpellbookSkinTab, size_t>> &leftTabs)
+{
+    std::vector<SpellbookSkinTab> tabs;
+    tabs.reserve(rightTabs.size() + leftTabs.size());
+    placeTabs(rightTabs, SpellbookTabColumn::Right, tabs);
+    placeTabs(leftTabs, SpellbookTabColumn::Left, tabs);
+    return tabs;
+}
+}
+
+std::vector<SpellbookSkinTab> spellbookStandardTabs(const std::function<bool(SpellbookSchool)> &memberHasSchool)
+{
+    std::vector<std::pair<SpellbookSkinTab, size_t>> rightTabs;
+    std::vector<std::pair<SpellbookSkinTab, size_t>> leftTabs;
+    size_t nextStackedPlace = SpellbookFixedTabCount;
+
+    for (size_t index = 0; index < SpellbookSchoolUiDefinitions.size(); ++index)
+    {
+        const SpellbookSchoolUiDefinition &definition = SpellbookSchoolUiDefinitions[index];
+
+        if (!memberHasSchool(definition.school))
+        {
+            continue;
+        }
+
+        if (definition.column == SpellbookTabColumn::Left)
+        {
+            leftTabs.push_back({{definition.school, nullptr, {}}, leftTabs.size()});
+        }
+        else
+        {
+            rightTabs.push_back({{definition.school, nullptr, {}},
+                index < SpellbookFixedTabCount ? index : nextStackedPlace++});
+        }
+    }
+
+    if (rightTabs.empty() && leftTabs.empty())
+    {
+        rightTabs.push_back({{SpellbookSchool::Fire, nullptr, {}}, 0});
+    }
+
+    return placedTabs(rightTabs, leftTabs);
+}
+
 std::vector<SpellbookSkinTab> spellbookSkinTabs(
     const SpellbookSkin &skin,
     const std::function<bool(SpellbookSchool)> &memberHasSchool)
 {
-    // The standard tabs: 48 x 39 at the book's right edge, the first 2 from the top, one every 39 (spellbook.yml).
-    static constexpr float TabWidth = 48;
-    static constexpr float TabHeight = 39;
-    static constexpr float TabTop = 2;
-    std::vector<SpellbookSkinTab> tabs;
-    const auto add = [&tabs](SpellbookSchool school, const SpellbookSkinPage *pPage)
-    {
-        const float top = TabTop + TabHeight * float(tabs.size());
-        tabs.push_back({school, pPage, {640 - TabWidth, top, TabWidth, TabHeight}});
-    };
+    std::vector<std::pair<SpellbookSkinTab, size_t>> rightTabs;
+    std::vector<std::pair<SpellbookSkinTab, size_t>> leftTabs;
 
     for (const SpellbookSkinPage &page : skin.pages)
     {
@@ -380,19 +625,23 @@ std::vector<SpellbookSkinTab> spellbookSkinTabs(
 
         if (pDefinition != nullptr && memberHasSchool(pDefinition->school))
         {
-            add(pDefinition->school, &page);
+            rightTabs.push_back({{pDefinition->school, &page, {}}, rightTabs.size()});
         }
     }
 
     for (const SpellbookSchoolUiDefinition &definition : SpellbookSchoolUiDefinitions)
     {
-        if (skin.page(definition.firstSpellId) == nullptr && memberHasSchool(definition.school))
+        if (skin.page(definition.firstSpellId) != nullptr || !memberHasSchool(definition.school))
         {
-            add(definition.school, nullptr);
+            continue;
         }
+
+        std::vector<std::pair<SpellbookSkinTab, size_t>> &column =
+            definition.column == SpellbookTabColumn::Left ? leftTabs : rightTabs;
+        column.push_back({{definition.school, nullptr, {}}, column.size()});
     }
 
-    return tabs;
+    return placedTabs(rightTabs, leftTabs);
 }
 
 GameplayResolvedHudLayoutElement spellbookSkinScreenRect(

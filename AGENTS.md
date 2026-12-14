@@ -32,6 +32,8 @@ into the topic's own document, with at most one index line here.
   shows and includes the captures. Keep it beside the mockups (`viewer.html`), publish it as an Artifact with the
   mockups' files and give the user its link. Delegated mockup work includes the viewer.
 - When the user references an image by filename or bare id (`901.png`, `901`), first resolve it as `test_img/901.png`.
+- When sharing local images or screenshots with the user, paste each absolute file path as plain text on its own line.
+  Do not use Markdown links for image paths.
 - Start searches in relevant source directories; include `reference/`, `mm9/`, generated assets and build trees only
   when needed.
 
@@ -154,8 +156,11 @@ Engine and gameplay
 - Saved map states and rebuilt maps: [Saved map states](devdocs/SAVED_MAP_STATE_IDENTITY.md)
 - Named mods (`mods/<id>/mod.yml`, `mods/enabled.yml`, id ranges, `mods` command): [Named mods](devdocs/NAMED_MODS.md)
 - Localization (`assets_dev/languages/`, `tools/l10n.py`, `qps`): [Localization](devdocs/LOCALIZATION.md)
+- New spells, spellbook page 2, the Arcane school, its guilds and teachers:
+  [Spellbook expansion study](devdocs/plans/SPELLBOOK_EXPANSION_STUDY.md)
 - Turn-based combat and its scenarios: [Turn-based combat audit](devdocs/TURN_BASED_COMBAT_AUDIT.md)
 - Battle orders and the upkeep list: [Battle orders](devdocs/BATTLE_ORDERS.md)
+- MM6–MM8 quest markers (`questHandIns` metadata, door and NPC `?`): [Quest markers](devdocs/QUEST_MARKERS.md)
 - Scripted monsters and bosses (per-actor Lua): [Actor scripting](devdocs/ACTOR_SCRIPTING_INVESTIGATION.md)
 - Monster `modifiers.yml`: [Monster modifiers](devdocs/MONSTER_MODIFIERS.md); `shields.yml`, `relations.yml`:
   [Energy shields and relations](devdocs/ENERGY_SHIELDS_AND_RELATIONS.md)
@@ -210,6 +215,9 @@ Worlds and content
 - World of Xeen: [Xeen agent guide](devdocs/xeen/AGENT_GUIDE.md)
 - Hesper (Kreegan hive planet, Map Studio): [Hesper](devdocs/hesper/README.md), [handoff](devdocs/hesper/HANDOFF.md)
 - Legends of Might and Magic dungeons: [LoMM content](devdocs/lomm/README.md)
+- Kreegan campaign for MM6 (play the devils; design only, nothing built): [Mandate of the Hive](devdocs/kreegan/README.md)
+- Doomfall mutators, Rise of Baa and the Advanced Class pack (HotN mods rebuilt natively, 3D only; design only):
+  [HotN](devdocs/hotn/README.md)
 - Maps (indoor/outdoor creation or revision), Blender MCP, `level_generation/` git rules, creatures (`CREATURE_TO_3D`,
   `CREATURE_RESTORE` requests), sprites, portraits, 3D models: [Asset generation](devdocs/agents/ASSET_GENERATION.md);
   read it before any asset work

@@ -4,6 +4,8 @@
 #include "game/gameplay/NpcFollowerRuntime.h"
 #include "game/items/ItemEnchantRuntime.h"
 #include "game/party/SpellIds.h"
+#include "game/rules/ClassResources.h"
+#include "game/rules/ClassWeapons.h"
 #include "game/rules/ExperienceRules.h"
 #include "game/rules/GameRules.h"
 #include "game/party/SkillData.h"
@@ -343,6 +345,54 @@ uint32_t levelWithModifier(uint32_t level, int levelModifier)
 bool hasCondition(const Character &character, CharacterCondition condition)
 {
     return character.conditions.test(static_cast<size_t>(condition));
+}
+
+// A primary stat's own value as the stat-determining condition leaves it (raw stat id 0x20-0x26 or 0x27-0x2D).
+int conditionedStat(const Character &character, uint32_t rawStatId, uint32_t value)
+{
+    return int(value) * GameMechanics::conditionStatPercent(character, rawStatId) / 100;
+}
+
+// The character with the stat-determining condition applied to its seven primary stats' own values, for the HP and
+// SP maxima; nothing when the condition leaves Endurance, Intellect and Personality as they are.
+std::optional<Character> conditionedPrimaryStats(const Character &character)
+{
+    if (GameMechanics::conditionStatPercent(character, 0x21) == 100
+        && GameMechanics::conditionStatPercent(character, 0x22) == 100
+        && GameMechanics::conditionStatPercent(character, 0x23) == 100)
+    {
+        return std::nullopt;
+    }
+
+    Character conditioned = character;
+    conditioned.might = uint32_t(conditionedStat(character, 0x20, character.might));
+    conditioned.intellect = uint32_t(conditionedStat(character, 0x21, character.intellect));
+    conditioned.personality = uint32_t(conditionedStat(character, 0x22, character.personality));
+    conditioned.endurance = uint32_t(conditionedStat(character, 0x23, character.endurance));
+    conditioned.speed = uint32_t(conditionedStat(character, 0x24, character.speed));
+    conditioned.accuracy = uint32_t(conditionedStat(character, 0x25, character.accuracy));
+    conditioned.luck = uint32_t(conditionedStat(character, 0x26, character.luck));
+    return conditioned;
+}
+
+// What the stat-determining condition changes the class's HP and SP maxima by, through Endurance, Intellect and
+// Personality (MM6-MM8 build them from the condition-scaled stats). Never stored: the effective maxima add it.
+int conditionMaxHealthChange(const Character &character, const ClassMultiplierTable *pClassMultiplierTable)
+{
+    const std::optional<Character> conditioned = conditionedPrimaryStats(character);
+    return conditioned
+        ? GameMechanics::calculateBaseCharacterMaxHealth(*conditioned, pClassMultiplierTable)
+            - GameMechanics::calculateBaseCharacterMaxHealth(character, pClassMultiplierTable)
+        : 0;
+}
+
+int conditionMaxSpellPointsChange(const Character &character, const ClassMultiplierTable *pClassMultiplierTable)
+{
+    const std::optional<Character> conditioned = conditionedPrimaryStats(character);
+    return conditioned
+        ? GameMechanics::calculateBaseCharacterMaxSpellPoints(*conditioned, pClassMultiplierTable)
+            - GameMechanics::calculateBaseCharacterMaxSpellPoints(character, pClassMultiplierTable)
+        : 0;
 }
 
 bool isDragon(const Character &character)
@@ -1369,7 +1419,16 @@ int resolveMeleeAttackItemBonus(const EquippedItems &equippedItems)
     return attackBonus;
 }
 
-int resolveMeleeMinDamageItemBonus(const EquippedItems &equippedItems)
+// A hand's weapon damage at the class's share of it (ClassWeapons::standardHandShare: the Barbarian's paired
+// two-handers, the Jarl's paired maces under Standard; these are the engine's rows, Standard's).
+int sharedHandDamage(const Character &character, const ItemDefinition &hand, const ItemDefinition *pOtherHand,
+    int damage)
+{
+    const float share = ClassWeapons::standardHandShare(character, hand, pOtherHand);
+    return share == 1.0f ? damage : int(std::lround(float(damage) * share));
+}
+
+int resolveMeleeMinDamageItemBonus(const Character &character, const EquippedItems &equippedItems)
 {
     if (isUnarmed(equippedItems))
     {
@@ -1380,7 +1439,8 @@ int resolveMeleeMinDamageItemBonus(const EquippedItems &equippedItems)
 
     if (equippedItems.pMainHand != nullptr && isMeleeWeapon(*equippedItems.pMainHand))
     {
-        damage += equippedMinDamage(equippedItems, MainHandItemIndex, *equippedItems.pMainHand);
+        damage += sharedHandDamage(character, *equippedItems.pMainHand, equippedItems.pOffHand,
+            equippedMinDamage(equippedItems, MainHandItemIndex, *equippedItems.pMainHand));
 
         if (canonicalSkillName(equippedItems.pMainHand->skillGroup) == "Spear" && equippedItems.pOffHand == nullptr)
         {
@@ -1390,13 +1450,14 @@ int resolveMeleeMinDamageItemBonus(const EquippedItems &equippedItems)
 
     if (equippedItems.pOffHand != nullptr && isMeleeWeapon(*equippedItems.pOffHand))
     {
-        damage += equippedMinDamage(equippedItems, OffHandItemIndex, *equippedItems.pOffHand);
+        damage += sharedHandDamage(character, *equippedItems.pOffHand, equippedItems.pMainHand,
+            equippedMinDamage(equippedItems, OffHandItemIndex, *equippedItems.pOffHand));
     }
 
     return damage;
 }
 
-int resolveMeleeMaxDamageItemBonus(const EquippedItems &equippedItems)
+int resolveMeleeMaxDamageItemBonus(const Character &character, const EquippedItems &equippedItems)
 {
     if (isUnarmed(equippedItems))
     {
@@ -1407,12 +1468,14 @@ int resolveMeleeMaxDamageItemBonus(const EquippedItems &equippedItems)
 
     if (equippedItems.pMainHand != nullptr && isMeleeWeapon(*equippedItems.pMainHand))
     {
-        damage += equippedMaxDamage(equippedItems, MainHandItemIndex, *equippedItems.pMainHand);
+        damage += sharedHandDamage(character, *equippedItems.pMainHand, equippedItems.pOffHand,
+            equippedMaxDamage(equippedItems, MainHandItemIndex, *equippedItems.pMainHand));
     }
 
     if (equippedItems.pOffHand != nullptr && isMeleeWeapon(*equippedItems.pOffHand))
     {
-        damage += equippedMaxDamage(equippedItems, OffHandItemIndex, *equippedItems.pOffHand);
+        damage += sharedHandDamage(character, *equippedItems.pOffHand, equippedItems.pMainHand,
+            equippedMaxDamage(equippedItems, OffHandItemIndex, *equippedItems.pOffHand));
     }
 
     return damage;
@@ -1425,7 +1488,7 @@ std::optional<int> resolveRangedAttack(const Character &character, const Equippe
         return std::nullopt;
     }
 
-    const int accuracy = static_cast<int>(character.accuracy)
+    const int accuracy = conditionedStat(character, 0x25, character.accuracy)
         + character.permanentBonuses.accuracy
         + character.magicalBonuses.accuracy;
     const int attack = parameterBonus(accuracy)
@@ -1717,10 +1780,13 @@ int resolveCharacterSheetActualPrimaryStatValue(
     uint32_t rawStatId,
     const CharacterStatBonuses &equippedItemBonuses)
 {
+    // Ageing and the stat-determining condition scale the stat's own value only; bonuses are added unscaled (MM6
+    // 0x47da54-0x47da93).
     const int baseValue = resolveCharacterPrimaryStatBaseValue(character, rawStatId);
-    const int agedBaseValue = baseValue * ageingPercent(character, rawStatId) / 100;
+    const int scaledBaseValue = baseValue * ageingPercent(character, rawStatId)
+        * GameMechanics::conditionStatPercent(character, rawStatId) / 10000;
     return resolveCharacterSheetBasePrimaryStatValue(character, rawStatId, equippedItemBonuses)
-        - baseValue + agedBaseValue
+        - baseValue + scaledBaseValue
         + resolveCharacterPrimaryStatMagicalBonusValue(character, rawStatId)
         - resolveCharacterPrimaryStatEquippedItemBonusValue(equippedItemBonuses, rawStatId);
 }
@@ -1794,6 +1860,11 @@ std::string conditionNameText(CharacterCondition condition)
     if (condition == CharacterCondition::Drunk)
     {
         return std::string(Engine::trNoop("Drunk"));
+    }
+
+    if (condition == CharacterCondition::Zombie)
+    {
+        return std::string(Engine::trNoop("Zombie"));
     }
 
     return std::string(Engine::trNoop("Good"));
@@ -1926,6 +1997,18 @@ float resolveAttackRecoverySeconds(
         }
     }
 
+    // A class's pair of two-handers (the Barbarian's) recovers at the slower weapon's pace and a little more.
+    if (mode == CharacterAttackMode::Melee)
+    {
+        const float pairScale =
+            ClassWeapons::pairRecoveryScale(character, equippedItems.pMainHand, equippedItems.pOffHand);
+
+        if (pairScale != 1.0f)
+        {
+            weaponRecoveryTicks = int(std::lround(float(weaponRecoveryTicks) * pairScale));
+        }
+    }
+
     int armorRecoveryTicks = 0;
 
     if (equippedItems.pArmor != nullptr)
@@ -1933,7 +2016,7 @@ float resolveAttackRecoverySeconds(
         armorRecoveryTicks = GameMechanics::armorRecoveryPenaltyTicks(character, *equippedItems.pArmor);
     }
 
-    const int actualSpeed = static_cast<int>(character.speed)
+    const int actualSpeed = conditionedStat(character, 0x24, character.speed)
         + character.permanentBonuses.speed
         + character.magicalBonuses.speed;
     const int playerSpeedRecoveryReduction = parameterBonus(actualSpeed);
@@ -2233,6 +2316,12 @@ int GameMechanics::calculateBaseCharacterMaxSpellPoints(
     const Character &character,
     const ClassMultiplierTable *pClassMultiplierTable)
 {
+    // A class whose bar replaces spell points (ClassResources.h) has none, under every ruleset.
+    if (classResourceOf(character) != nullptr)
+    {
+        return 0;
+    }
+
     const std::string className = character.className.empty() ? character.role : character.className;
     const std::optional<ClassMultiplierEntry> multiplier =
         classMultiplierForClassName(className, pClassMultiplierTable);
@@ -2302,6 +2391,7 @@ int GameMechanics::calculateEffectiveCharacterMaxHealth(
             - calculateBaseCharacterMaxHealth(baseCharacter, pClassMultiplierTable);
     }
 
+    maximum += conditionMaxHealthChange(character, pClassMultiplierTable);
     return std::max(1, maximum);
 }
 
@@ -2309,6 +2399,12 @@ int GameMechanics::calculateEffectiveCharacterMaxSpellPoints(
     const Character &character,
     const ClassMultiplierTable *pClassMultiplierTable)
 {
+    // No item, stat, potion, buff or event gives a class bar's class spell points (ClassResources.h).
+    if (classResourceOf(character) != nullptr)
+    {
+        return 0;
+    }
+
     int maximum =
         character.maxSpellPoints + character.permanentBonuses.maxSpellPoints + character.magicalBonuses.maxSpellPoints;
 
@@ -2324,7 +2420,24 @@ int GameMechanics::calculateEffectiveCharacterMaxSpellPoints(
             - calculateBaseCharacterMaxSpellPoints(baseCharacter, pClassMultiplierTable);
     }
 
+    maximum += conditionMaxSpellPointsChange(character, pClassMultiplierTable);
     return std::max(0, maximum);
+}
+
+int GameMechanics::characterHealthCeiling(
+    const Character &character,
+    const ClassMultiplierTable *pClassMultiplierTable)
+{
+    const int maximum = calculateEffectiveCharacterMaxHealth(character, pClassMultiplierTable);
+    return std::max(maximum, maximum - conditionMaxHealthChange(character, pClassMultiplierTable));
+}
+
+int GameMechanics::characterSpellPointsCeiling(
+    const Character &character,
+    const ClassMultiplierTable *pClassMultiplierTable)
+{
+    const int maximum = calculateEffectiveCharacterMaxSpellPoints(character, pClassMultiplierTable);
+    return std::max(maximum, maximum - conditionMaxSpellPointsChange(character, pClassMultiplierTable));
 }
 
 void GameMechanics::refreshCharacterBaseResources(
@@ -2342,23 +2455,26 @@ void GameMechanics::refreshCharacterBaseResources(
 
     const int currentMaxHealth = calculateEffectiveCharacterMaxHealth(character, pClassMultiplierTable);
     const int currentMaxSpellPoints = calculateEffectiveCharacterMaxSpellPoints(character, pClassMultiplierTable);
+    // A condition's lower maximum keeps what the character has above it.
+    const int healthCeiling = characterHealthCeiling(character, pClassMultiplierTable);
+    const int spellPointsCeiling = characterSpellPointsCeiling(character, pClassMultiplierTable);
 
     if (restoreCurrentToMaximum || wasAtMaxHealth)
     {
-        character.health = currentMaxHealth;
+        character.health = std::max(currentMaxHealth, std::min(character.health, healthCeiling));
     }
     else
     {
-        character.health = std::clamp(character.health, 0, currentMaxHealth);
+        character.health = std::clamp(character.health, 0, healthCeiling);
     }
 
     if (restoreCurrentToMaximum || wasAtMaxSpellPoints)
     {
-        character.spellPoints = currentMaxSpellPoints;
+        character.spellPoints = std::max(currentMaxSpellPoints, std::min(character.spellPoints, spellPointsCeiling));
     }
     else
     {
-        character.spellPoints = std::clamp(character.spellPoints, 0, currentMaxSpellPoints);
+        character.spellPoints = std::clamp(character.spellPoints, 0, spellPointsCeiling);
     }
 }
 
@@ -2507,12 +2623,15 @@ int GameMechanics::resolveCharacterDisplayedActualPrimaryStat(
     const StandardItemEnchantTable *pStandardItemEnchantTable,
     const SpecialItemEnchantTable *pSpecialItemEnchantTable)
 {
+    // The stat-determining condition scales the stat's own value; the bonuses stay as they are.
+    const int baseValue = resolveCharacterPrimaryStatBaseValue(character, rawStatId);
     return resolveCharacterDisplayedBasePrimaryStat(
             character,
             rawStatId,
             pItemTable,
             pStandardItemEnchantTable,
             pSpecialItemEnchantTable)
+        - baseValue + baseValue * conditionStatPercent(character, rawStatId) / 100
         + resolveCharacterPrimaryStatMagicalBonusValue(character, rawStatId);
 }
 
@@ -2723,7 +2842,7 @@ CharacterSheetSummary GameMechanics::buildCharacterSheetSummary(
     const int meleeMinDamage = std::max(
         1,
         meleeMightBonus
-            + resolveMeleeMinDamageItemBonus(equippedItems)
+            + resolveMeleeMinDamageItemBonus(character, equippedItems)
             + resolveMeleeDamageSkillBonus(character, equippedItems, attackTuning, false)
             + character.meleeWeaponDamageBonus
             + character.permanentBonuses.meleeDamage
@@ -2732,7 +2851,7 @@ CharacterSheetSummary GameMechanics::buildCharacterSheetSummary(
     const int meleeMaxDamage = std::max(
         1,
         meleeMightBonus
-            + resolveMeleeMaxDamageItemBonus(equippedItems)
+            + resolveMeleeMaxDamageItemBonus(character, equippedItems)
             + resolveMeleeDamageSkillBonus(character, equippedItems, attackTuning, true)
             + character.meleeWeaponDamageBonus
             + character.permanentBonuses.meleeDamage
@@ -2749,6 +2868,13 @@ CharacterSheetSummary GameMechanics::buildCharacterSheetSummary(
             ? *rulesetRows->blasterDamage
             : resolveBlasterDamageRange(character, equippedItems.pMainHand, attackTuning);
         summary.combat.meleeDamageText = formatDamageRange(damageRange.first, damageRange.second);
+
+        // The blaster's shots take the rules' own attack row (MAW's Marksman: the ranged one), and so its profile.
+        if (rulesetRows && rulesetRows->blasterAttack)
+        {
+            summary.combat.attack = *rulesetRows->blasterAttack + character.permanentBonuses.rangedAttack
+                + character.magicalBonuses.rangedAttack;
+        }
     }
     else if (dragonDamageRange.has_value())
     {
@@ -3008,7 +3134,7 @@ CharacterAttackProfile GameMechanics::buildBaseCharacterAttackProfile(
         rangedRecoveryMode,
         attackTuning);
 
-    const int actualMight = static_cast<int>(character.might)
+    const int actualMight = conditionedStat(character, 0x20, character.might)
         + character.permanentBonuses.might
         + character.magicalBonuses.might;
     const int meleeMightBonus = parameterBonus(actualMight);
@@ -3019,7 +3145,7 @@ CharacterAttackProfile GameMechanics::buildBaseCharacterAttackProfile(
     profile.meleeMinDamage = std::max(
         1,
         meleeMightBonus
-            + resolveMeleeMinDamageItemBonus(equippedItems)
+            + resolveMeleeMinDamageItemBonus(character, equippedItems)
             + resolveMeleeDamageSkillBonus(character, equippedItems, attackTuning, false)
             + character.meleeWeaponDamageBonus
             + character.permanentBonuses.meleeDamage
@@ -3027,7 +3153,7 @@ CharacterAttackProfile GameMechanics::buildBaseCharacterAttackProfile(
     profile.meleeMaxDamage = std::max(
         1,
         meleeMightBonus
-            + resolveMeleeMaxDamageItemBonus(equippedItems)
+            + resolveMeleeMaxDamageItemBonus(character, equippedItems)
             + resolveMeleeDamageSkillBonus(character, equippedItems, attackTuning, true)
             + character.meleeWeaponDamageBonus
             + character.permanentBonuses.meleeDamage
@@ -3114,8 +3240,10 @@ CharacterAttackProfile GameMechanics::buildBaseCharacterAttackProfile(
     {
         const ItemDefinition *pBlasterItem = mainHandIsBlaster ? equippedItems.pMainHand : equippedItems.pBow;
         profile.rangedAttackBonus = mainHandIsBlaster ? summary.combat.attack : summary.combat.shoot;
-        const std::string rangedSkillName =
-            canonicalSkillName(pBlasterItem != nullptr ? pBlasterItem->skillGroup : std::string());
+        // The skill the rules train it on (MAW's Marksman: Bow).
+        const std::string rangedSkillName = pBlasterItem != nullptr
+            ? boundGameRules().items.weaponSkill(character, *pBlasterItem)
+            : std::string();
         profile.rangedSkillLevel = static_cast<uint32_t>(std::max(0, skillLevel(character, rangedSkillName)));
         profile.rangedSkillMastery = static_cast<uint32_t>(skillMastery(character, rangedSkillName));
         const std::pair<int, int> damageRange = rulesetRows && rulesetRows->blasterDamage
@@ -3734,6 +3862,7 @@ CombatDamageType GameMechanics::parseCombatDamageType(const std::string &value)
     if (normalized == "body") return CombatDamageType::Body;
     if (normalized == "light") return CombatDamageType::Light;
     if (normalized == "dark") return CombatDamageType::Dark;
+    if (normalized == "arcane") return CombatDamageType::Arcane;
     if (normalized == "ener" || normalized == "energy") return CombatDamageType::Energy;
     if (normalized == "irresistible") return CombatDamageType::Irresistible;
     return CombatDamageType::Physical;
@@ -3937,7 +4066,7 @@ int GameMechanics::resolveCharacterIncomingDamage(
         resistance = character.energyResistance;
     }
 
-    const int luckBonus = parameterBonus(static_cast<int>(character.luck)
+    const int luckBonus = parameterBonus(conditionedStat(character, 0x26, character.luck)
         + character.permanentBonuses.luck
         + character.magicalBonuses.luck);
 
@@ -4060,6 +4189,20 @@ int GameMechanics::resolveAxeMeleeWeaponDamage(
     return result;
 }
 
+int arcaneResistanceFromMagicResistances(const MonsterDamageResistances &resistances)
+{
+    const std::array<int, 9> magic = {resistances.fire, resistances.air, resistances.water, resistances.earth,
+        resistances.spirit, resistances.mind, resistances.body, resistances.light, resistances.dark};
+    int sum = 0;
+
+    for (const int resistance : magic)
+    {
+        sum += std::clamp(resistance, 0, 200);
+    }
+
+    return sum / int(magic.size());
+}
+
 int GameMechanics::resolveMonsterIncomingWeaponDamage(
     int damage,
     CombatDamageType damageType,
@@ -4082,6 +4225,7 @@ int GameMechanics::resolveMonsterIncomingWeaponDamage(
             case CombatDamageType::Body: return resistances.body;
             case CombatDamageType::Light: return resistances.light;
             case CombatDamageType::Dark: return resistances.dark;
+            case CombatDamageType::Arcane: return arcaneResistanceFromMagicResistances(resistances);
             case CombatDamageType::Energy:
             case CombatDamageType::Irresistible:
                 return 0;
@@ -4111,6 +4255,7 @@ int GameMechanics::resolveMonsterIncomingWeaponDamage(
     resolvedDamage += resolveComponent(additionalDamage.fire, CombatDamageType::Fire);
     resolvedDamage += resolveComponent(additionalDamage.air, CombatDamageType::Air);
     resolvedDamage += resolveComponent(additionalDamage.water, CombatDamageType::Water);
+    resolvedDamage += resolveComponent(additionalDamage.earth, CombatDamageType::Earth);
     resolvedDamage += resolveComponent(additionalDamage.body, CombatDamageType::Body);
     resolvedDamage += resolveComponent(additionalDamage.light, CombatDamageType::Light);
     resolvedDamage += resolveComponent(additionalDamage.dark, CombatDamageType::Dark);
@@ -4120,6 +4265,62 @@ int GameMechanics::resolveMonsterIncomingWeaponDamage(
 std::string GameMechanics::conditionName(CharacterCondition condition)
 {
     return conditionNameText(condition);
+}
+
+std::optional<CharacterCondition> GameMechanics::statDeterminingCondition(const Character &character)
+{
+    static constexpr std::array<CharacterCondition, 18> Order = {CharacterCondition::Eradicated,
+        CharacterCondition::Petrified, CharacterCondition::Dead, CharacterCondition::Zombie,
+        CharacterCondition::Unconscious, CharacterCondition::Asleep, CharacterCondition::Paralyzed,
+        CharacterCondition::DiseaseSevere, CharacterCondition::PoisonSevere, CharacterCondition::DiseaseMedium,
+        CharacterCondition::PoisonMedium, CharacterCondition::DiseaseWeak, CharacterCondition::PoisonWeak,
+        CharacterCondition::Insane, CharacterCondition::Drunk, CharacterCondition::Fear, CharacterCondition::Weak,
+        CharacterCondition::Cursed};
+
+    for (CharacterCondition condition : Order)
+    {
+        if (hasCondition(character, condition))
+        {
+            return condition;
+        }
+    }
+
+    return std::nullopt;
+}
+
+int GameMechanics::conditionStatPercent(const Character &character, uint32_t rawStatId)
+{
+    const std::optional<CharacterCondition> condition = statDeterminingCondition(character);
+    const uint32_t statIndex = rawStatId >= 0x27 ? rawStatId - 0x27 : rawStatId - 0x20;
+
+    if (!condition || statIndex >= 7)
+    {
+        return 100;
+    }
+
+    // MM6-MM8's per cent of each primary stat's own value, per condition (the same table in all three games).
+    // Columns: Might, Intellect, Personality, Endurance, Speed, Accuracy, Luck (the raw stat ids' order).
+    static constexpr std::array<std::array<int, 7>, CharacterConditionCount> Percents = {{
+        {100, 100, 100, 100, 100, 100, 100}, // Cursed
+        {100, 100, 100, 100, 100, 100, 100}, // Weak
+        {100, 100, 100, 100, 100, 100, 100}, // Asleep
+        {120, 50, 50, 100, 120, 50, 100}, // Afraid
+        {50, 25, 25, 50, 20, 10, 200}, // Drunk
+        {200, 10, 10, 150, 120, 100, 100}, // Insane
+        {75, 100, 100, 75, 75, 75, 100}, // Poison, weak
+        {60, 100, 100, 60, 60, 60, 100}, // Disease, weak
+        {50, 75, 75, 50, 50, 50, 100}, // Poison, medium
+        {30, 60, 60, 30, 30, 30, 100}, // Disease, medium
+        {25, 50, 50, 25, 25, 25, 100}, // Poison, severe
+        {10, 30, 30, 10, 10, 10, 100}, // Disease, severe
+        {100, 100, 100, 100, 100, 100, 100}, // Paralyzed
+        {100, 100, 100, 100, 100, 100, 100}, // Unconscious
+        {100, 100, 100, 100, 100, 100, 100}, // Dead
+        {100, 100, 100, 100, 100, 100, 100}, // Petrified
+        {100, 100, 100, 100, 100, 100, 100}, // Eradicated
+        {100, 1, 1, 100, 50, 50, 100}, // Zombie
+    }};
+    return Percents[size_t(*condition)][statIndex];
 }
 
 std::optional<CharacterCondition> GameMechanics::displayedCondition(const Character &character)
@@ -4301,7 +4502,8 @@ bool GameMechanics::canCharacterEquipItem(
         return false;
     }
 
-    if (isRestrictedByDollType(itemDefinition, pCharacterDollType))
+    if (isRestrictedByDollType(itemDefinition, pCharacterDollType)
+        || ClassWeapons::equipRefusal(character, itemDefinition))
     {
         return false;
     }
@@ -4327,6 +4529,12 @@ std::optional<std::string> GameMechanics::equipRefusalReason(
         || isRestrictedByDollType(itemDefinition, pCharacterDollType))
     {
         return std::nullopt;
+    }
+
+    // The class's weapon rules first: the Marksman's "bow or blaster only" says more than a missing Sword skill.
+    if (std::optional<std::string> refusal = ClassWeapons::equipRefusal(character, itemDefinition))
+    {
+        return refusal;
     }
 
     if (!isWetsuitItem(itemDefinition)

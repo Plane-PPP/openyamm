@@ -49,6 +49,7 @@ GLOSSARY_SOURCES = ("english/Global.txt", "english/class.txt", "english/skill_de
 # column indexes. Identifier columns (skill groups, equip stats, internal names) and developer notes stay out.
 TABLE_TEXT_COLUMNS = {
     "arcomage_cards.txt": (1, [1]),
+    "class_extra.txt": (1, [3]),   # the classes' English names (displayClassName)
     "continent_settings.txt": (1, [1]),
     "decoration_data.txt": (2, [2]),
     "house_animations.txt": (1, [2]),
@@ -106,8 +107,10 @@ PATCH_TEXT_COLUMNS = {
 }
 # Lua calls whose string arguments are shown. A literal joined with .. is a fragment: `check` lists those. The
 # question calls and NPCText (a topic's text, else the literal after its id) are also called without `evt.`.
+# MM6.SellCollectorItem passes its sold and missing messages on to evt.SimpleMessage.
 LUA_TEXT_CALLS = r"(?:evt\.(?:StatusText|SimpleMessage|SetMessage|Question|AskQuestion)|" \
-                 r"\b(?:evt\.)?(?:AskQuestionWithAnswerSteps|AskChoiceWithAnswerSteps|NPCText)|\btr|\bsay)"
+                 r"\b(?:evt\.)?(?:AskQuestionWithAnswerSteps|AskChoiceWithAnswerSteps|NPCText)|\btr|\bsay|" \
+                 r"\bMM6\.SellCollectorItem)"
 LUA_REGISTER_CALLS = r"\b(?:Register|register)(?:Global)?(?:NoOp)?Event"
 # YAML keys whose string values are player text (world.yml, ruleset.yml, cinematics, certificates, data YAML).
 YAML_TEXT_KEYS = {"name", "desc", "description", "title", "text", "label", "summary", "headline", "body", "subtitle",
@@ -643,7 +646,9 @@ def extract_lua_file(template, path, domain):
         shown.update(index for index, (start, _, _) in enumerate(literals) if start == match.end())
     # Xeen's helper tables: a riddle's or a toll's question, its pay and fight answers, a closed mirror's text.
     # Hesper's data (hesper_data.lua): the Lantern's lines, `lantern = "..."`.
-    named_text = r"\b(?:targetName|title|hint|destinationName|completionText|effect|question|pay|fight|closedText|lantern)" \
+    # Rise of Baa map orders also carry the warnings, alarms and victory messages shown by the shared script.
+    named_text = r"\b(?:targetName|title|hint|destinationName|completionText|effect|question|pay|fight|closedText|" \
+                 r"lantern|warning|alarm|victory)" \
                  r"\s*=\s*(?=[\"'])"
     for match in re.finditer(named_text, text):
         shown.update(index for index, (start, _, _) in enumerate(literals) if start == match.end())
@@ -683,6 +688,7 @@ def extract_lua_file(template, path, domain):
 def extract_lua(template):
     sources = [(path, "engine") for folder in (ENGINE / "events", ENGINE / "scripts", ENGINE / "behaviors")
                for path in folder.rglob("*.lua")]
+    sources += [(path, "engine") for path in (ENGINE / "layers").rglob("*.lua")]
     sources += [(path, "engine") for path in (ENGINE / "rulesets").rglob("*.lua")]
     for world in sorted(WORLDS.iterdir()):
         if world.is_dir() and (world / "events").is_dir():
@@ -748,10 +754,11 @@ def extract_patch(template, path, table, domain="engine", positions=()):
             template.add(domain, row[2].strip(), f"{relative(path)}:{line}")
 
 
-def ruleset_table_files(ruleset):
-    """The table each file of a ruleset patches or appends rows to, as its ruleset.yml declares: {path: (table,
-    appended)}. A file's name does not tell (`quests_maw.txt` holds rows of `english/quests.txt`)."""
-    manifest = ruleset / "ruleset.yml"
+def ruleset_table_files(ruleset, manifest_name="ruleset.yml"):
+    """The table each file of a ruleset (or a layer: layer.yml, same format) patches or appends rows to, as its
+    manifest declares: {path: (table, appended)}. A file's name does not tell (`quests_maw.txt` holds rows of
+    `english/quests.txt`)."""
+    manifest = ruleset / manifest_name
     declared = {}
     if manifest.is_file():
         for entry in (yaml.safe_load(read_text(manifest)) or {}).get("tables") or []:
@@ -771,6 +778,7 @@ WORLD_TABLE_TEXT_COLUMNS = {
     "hirelings.txt": {"name", "attack1_missile", "attack2_missile"},
     "transport_routes.txt": {"DestinationName", "DockName"},
     "service_venues.txt": {"name", "location"},
+    "vendors.txt": {"name"},   # MM9 shops: each vendor becomes a house, its name the house's name
     "npc.txt": {"Name", "Title"},
     "transport_locations.txt": {"Name"},
     "english/trans.txt": {"Transition Description"},
@@ -815,16 +823,53 @@ def extract_world_tables(template):
                             template.add(world.name, value.strip(), f"{relative(path)}:{line}")
 
 
+def extract_news_topics(template):
+    """npc_news.txt's third column is mostly a designer's note, but for the news that
+    news_topics_profession.txt names as a topic it is the label of a profession NPC's dialogue option
+    (NpcDialogTable::getNewsTopic, localized in EventDialogContent): only those rows are extracted."""
+    news_path = ENGINE / "data_tables" / "npc_news.txt"
+    topics_path = ENGINE / "data_tables" / "news_topics_profession.txt"
+    if not news_path.is_file() or not topics_path.is_file():
+        return
+    topic_ids = set()
+    for _, row in parse_table(read_text(topics_path))[1:]:
+        # "#, Profession name, Monday topic, Monday text, ...": the topic ids are the even columns from 2.
+        topic_ids.update(int(cell) for cell in row[2::2] if cell.strip().isdigit())
+    for line, row in parse_table(read_text(news_path))[1:]:
+        if len(row) > 2 and row[0].strip().isdigit() and int(row[0]) in topic_ids:
+            value = row[2].strip()
+            if is_text(value) and not value.startswith("Default change me"):
+                template.add("engine", value, f"{relative(news_path)}:{line}")
+
+
+def extract_voice_names(template):
+    """The named voice sets (MM9's personalities: "Assertive") by character_voices.txt's Name row, which the party
+    creation shows in the context "voice" (NewGameScreen::voiceLabel)."""
+    path = ENGINE / "data_tables" / "character_voices.txt"
+    if not path.is_file():
+        return
+    for line, row in parse_table(read_text(path)):
+        if row and row[0].strip() == "Name":
+            for name in dict.fromkeys(cell.strip() for cell in row[1:] if cell.strip()):
+                template.add("engine", name, f"{relative(path)}:{line}", context="voice")
+
+
 def extract_tables(template):
     extract_world_tables(template)
     for name, (skip, columns) in TABLE_TEXT_COLUMNS.items():
         path = ENGINE / "data_tables" / name
         if path.is_file():
             extract_table(template, path, skip, columns)
-    for ruleset in sorted((ENGINE / "rulesets").iterdir()):
+    extract_news_topics(template)
+    extract_voice_names(template)
+    # Rulesets, and the layers (engine/layers/<id>: the Summoner class), whose layer.yml uses ruleset.yml's format.
+    packages = [(ruleset, "ruleset.yml") for ruleset in sorted((ENGINE / "rulesets").iterdir())]
+    if (ENGINE / "layers").is_dir():
+        packages += [(layer, "layer.yml") for layer in sorted((ENGINE / "layers").iterdir())]
+    for ruleset, manifest_name in packages:
         if not ruleset.is_dir():
             continue
-        declared = ruleset_table_files(ruleset)
+        declared = ruleset_table_files(ruleset, manifest_name)
         for path in sorted(ruleset.rglob("*.txt")):
             stem = path.name
             base = re.sub(r"(_patch|_new|\.append|\.columns)?\.txt$", "", stem)
@@ -922,7 +967,8 @@ def extract_yaml_values(template, path, domain, shown):
 
 
 WEB_OF_WORLDS_TEXT_KEYS = {"name", "subtitle", "epithet", "cleared_epithet", "status", "cleared_status", "label",
-                           "travel", "cleared_name", "message", "locked_hint", "open_hint", "text"}
+                           "travel", "cleared_name", "message", "cleared_message", "progress_label", "locked_hint",
+                           "open_hint", "text"}
 
 
 def item_set_display_name(set_id):
@@ -962,6 +1008,20 @@ def extract_yaml(template):
                               every_string=name == "teacher_ledger.yml")
     if (ENGINE / "ui/certificates.yml").is_file():
         extract_text_yaml(template, ENGINE / "ui/certificates.yml", "engine")
+    # The Credits screen's entries (game/ui/screens/MainMenuScreen.cpp); names stay as written.
+    if (ENGINE / "ui/menu/credits_entries.yml").is_file():
+        extract_yaml_values(template, ENGINE / "ui/menu/credits_entries.yml", "engine",
+                            lambda keys, key: key in ("heading", "text", "role", "note")
+                            or (key == "label" and keys[-2:-1] == ["link"]))
+    # The layers' class bars (game/rules/ClassResources.cpp): each bar's name and description.
+    if (ENGINE / "layers").is_dir():
+        for layer in sorted((ENGINE / "layers").iterdir()):
+            if (layer / "class_resources.yml").is_file():
+                extract_text_yaml(template, layer / "class_resources.yml", "engine")
+            # The classes' traits (game/rules/ClassTraits.cpp: Choose Class and the character screen's class view).
+            if (layer / "layer.yml").is_file():
+                extract_yaml_values(template, layer / "layer.yml", "engine",
+                                    lambda keys, key: "traits" in keys and key in ("traits", "text", "bonus", "malus"))
     # Dimension Door's door names, printed under the portals.
     if (ENGINE / "data_tables" / "dimension_doors.yml").is_file():
         extract_yaml_values(template, ENGINE / "data_tables" / "dimension_doors.yml", "engine",
@@ -1099,8 +1159,11 @@ def cmd_update(arguments):
                        if not entry.obsolete and any(entry.msgstr)]
         already_obsolete = [(domain, entry) for domain, (_, entries) in files.items() for entry in entries
                             if entry.obsolete and entry.msgid not in template_texts]
-        by_key, by_text = {}, {}
+        # A file keeps its own translation of a text (Hesper's "Cabinet" is not Xeen's); only a text new to the
+        # file takes another file's.
+        by_domain_key, by_key, by_text = {}, {}, {}
         for domain, entry in old_entries:
+            by_domain_key.setdefault((domain, entry.key), entry)
             by_key.setdefault(entry.key, entry)
             by_text.setdefault(entry.msgid, entry)
         used = set()
@@ -1112,7 +1175,8 @@ def cmd_update(arguments):
                 entry = Entry(template_entry.msgid, template_entry.context, template_entry.plural)
                 entry.references = list(template_entry.references)
                 entry.comments = list(template_entry.comments)
-                old = by_key.get(entry.key) or by_text.get(entry.msgid)
+                old = (by_domain_key.get((domain, entry.key)) or by_key.get(entry.key)
+                       or by_text.get(entry.msgid))
                 if old is not None and (old.plural is None) == (entry.plural is None):
                     entry.msgstr = list(old.msgstr)
                     entry.flags = set(old.flags)
@@ -1184,6 +1248,8 @@ def area_of(reference):
         return "menus and HUD"
     if "data_tables" in parts:
         return "table " + Path(path).name
+    if "layers" in parts:
+        return "layer " + parts[parts.index("layers") + 1]
     if "rulesets" in parts:
         return "ruleset " + parts[parts.index("rulesets") + 1]
     if "worlds" in parts:
@@ -1308,6 +1374,12 @@ NOT_SHOWN = re.compile(r"std::cout|std::cerr|TRACE|Trace|trace|throw |error\s*=|
 
 def cmd_check(arguments):
     problems = 0
+    # The language list shows every pack's native name in every interface language.
+    names = set("0123456789")
+    for path in LANGUAGES.glob("*/language.yml"):
+        descriptor = yaml.safe_load(read_text(path))
+        names.update(descriptor["name"])
+        names.update(descriptor.get("english_name", ""))
     for language in language_ids(arguments.languages):
         files = load_language(language)
         characters = collections.Counter()
@@ -1338,17 +1410,24 @@ def cmd_check(arguments):
             write_text_file(arguments.charset, "".join(sorted(listed)))
             print(f"{language}: {len(listed)} characters written to {arguments.charset}")
         coverage = font_coverage(language)
-        if coverage and characters:
-            lacking = collections.Counter()
-            for character, count in characters.items():
-                if ord(character) < 32:
-                    continue
-                for face, drawable in coverage.items():
-                    if ord(character) not in drawable:
-                        lacking[face] += 1
-            for face, count in sorted(lacking.items()):
+        # These two faces only render specific labels (MainMenuScreen and CombatFloatingText).
+        labels = ("English", "{language} (download {size} MB)")
+        text = {label: label for label in (*labels, "Miss")}
+        for _, entries in files.values():
+            for entry in entries:
+                if entry.msgid in text and not entry.context and not entry.obsolete and entry.translated():
+                    text[entry.msgid] = entry.msgstr[0]
+        required = {
+            "menu_language_names": names | set("".join(text[label] for label in labels)),
+            "combat_numbers": set("0123456789Miss" + text["Miss"]),
+        }
+        for face in sorted(coverage.keys() | required.keys()):
+            drawable = coverage.get(face, set())
+            used = required.get(face, characters)
+            missing = sorted(c for c in used if ord(c) >= 32 and ord(c) not in drawable)
+            if missing:
                 problems += 1
-                print(f"{language}: font {face} lacks {count} of the {len(characters)} characters the translations use")
+                print(f"{language}: font {face} lacks {len(missing)} of {len(used)} characters: {''.join(missing[:20])}")
     # Lua sentences joined from pieces, and C++ sentences shown without tr().
     template = Template()
     extract_lua(template)

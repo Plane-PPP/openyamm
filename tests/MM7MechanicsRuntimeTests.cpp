@@ -521,9 +521,11 @@ TEST_CASE("MMerge town hall fine payment clears party fines")
 
 TEST_CASE("MMerge bad reputation toggles guard hostility requests")
 {
+    // Enroth's continent: its reputation turns the guard groups.
     OpenYAMM::Tests::PartySpellTestWorldRuntime worldRuntime = {};
     EventRuntimeState state = {};
     worldRuntime.bindEventRuntimeState(&state);
+    worldRuntime.setReputationTurnsGuards(true);
     worldRuntime.setCurrentLocationReputation(19);
 
     addStoredCurrentLocationReputation(worldRuntime, 1);
@@ -533,6 +535,37 @@ TEST_CASE("MMerge bad reputation toggles guard hostility requests")
     addStoredCurrentLocationReputation(worldRuntime, -1);
     CHECK_EQ(state.actorGroupHostilityRequests[38], false);
     CHECK_EQ(state.actorGroupHostilityRequests[55], false);
+}
+
+TEST_CASE("only Enroth's maps let reputation turn their guards")
+{
+    REQUIRE_MESSAGE(
+        OpenYAMM::Tests::regressionGameDataLoaded(),
+        OpenYAMM::Tests::regressionGameDataFailure().c_str());
+    const MapStats &mapStats = OpenYAMM::Tests::regressionGameData().mapStats;
+
+    // continent_settings.txt "Rep affects guards": Enroth only, as MMMerge's Reputation.lua reads it.
+    for (const auto &[fileName, turnsGuards] : std::vector<std::pair<std::string, bool>>{
+             {"oute3.odm", true}, {"outc2.odm", true}, {"7d25.blv", false}, {"7out02.odm", false}, {"out02.odm", false}})
+    {
+        const MapStatsEntry *pMap = mapStats.findByFileName(fileName);
+        REQUIRE_MESSAGE(pMap != nullptr, fileName);
+        CHECK_MESSAGE(pMap->reputationTurnsGuards == turnsGuards, fileName);
+    }
+}
+
+TEST_CASE("reputation leaves the guard groups alone on a continent whose reputation does not affect guards")
+{
+    // Antagarich and Jadame (continent_settings.txt): MM7 gives group 55 to Celeste's guards and other hostile groups,
+    // and a kill's reputation change made them all peaceful (Discord, 2026-12-10).
+    OpenYAMM::Tests::PartySpellTestWorldRuntime worldRuntime = {};
+    EventRuntimeState state = {};
+    worldRuntime.bindEventRuntimeState(&state);
+    worldRuntime.setCurrentLocationReputation(0);
+
+    addStoredCurrentLocationReputation(worldRuntime, 2);
+    addStoredCurrentLocationReputation(worldRuntime, 30);
+    CHECK(state.actorGroupHostilityRequests.empty());
 }
 
 TEST_CASE("MMerge terrible reputation and theft bans disable shop service")
@@ -682,6 +715,27 @@ TEST_CASE("MMerge shop stealing integrates with stock and reputation")
     CHECK(serviceResult == HouseServiceRuntime::ShopItemServiceResult::Stolen);
     CHECK_EQ(party.inventoryItemCount(), initialInventoryCount + 1u);
     CHECK_EQ(worldRuntime.currentLocationReputation(), 1);
+
+    REQUIRE_FALSE(party.activeMember()->inventory.empty());
+    const InventoryItem stolen = party.activeMember()->inventory.back();
+    REQUIRE(stolen.stolen);
+    InventoryItem legal = stolen;
+    legal.stolen = false;
+    CHECK(HouseServiceRuntime::canSellItemToHouse(gameData.itemTable, *pHouseEntry, legal));
+    CHECK_FALSE(HouseServiceRuntime::canSellItemToHouse(gameData.itemTable, *pHouseEntry, stolen));
+    CHECK_FALSE(HouseServiceRuntime::canSellTrashItem(party, gameData.itemTable, *pHouseEntry, stolen));
+    CHECK_EQ(HouseServiceRuntime::sellPrice(party, gameData.itemTable, gameData.standardItemEnchantTable,
+        gameData.specialItemEnchantTable, *pHouseEntry, stolen), 0);
+    const int goldBefore = party.gold();
+    CHECK_FALSE(HouseServiceRuntime::trySellInventoryItem(party, gameData.itemTable,
+        gameData.standardItemEnchantTable, gameData.specialItemEnchantTable, *pHouseEntry,
+        0, stolen.gridX, stolen.gridY, statusText, &serviceResult));
+    CHECK(serviceResult == HouseServiceRuntime::ShopItemServiceResult::Unavailable);
+    CHECK_EQ(statusText, "I won't buy contraband.");
+    CHECK_EQ(statusText, HouseServiceRuntime::buildSellHoverText(party, gameData.itemTable,
+        gameData.standardItemEnchantTable, gameData.specialItemEnchantTable, *pHouseEntry, stolen));
+    CHECK_EQ(party.gold(), goldBefore);
+    CHECK_EQ(party.inventoryItemCount(), initialInventoryCount + 1u);
 
     // The stolen item leaves the shelf, so the slot cannot be stolen from again.
     const CampaignState::HouseStockState *pStockState = party.campaign().houseStockState(pHouseEntry->id);

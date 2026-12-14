@@ -97,6 +97,23 @@ bool loadRegressionGameData(RegressionGameData &data, std::string &failure)
         return false;
     }
 
+    // The class registry before every table: tables name classes in any spelling (GameDataLoader::loadClassRegistry).
+    std::vector<std::vector<std::string>> classExtraRows;
+    Game::MergedClassExtraTable classExtraTable;
+
+    if (!loadTextTableRows(assetFileSystem, engineDataTablePath("class_extra.txt"), classExtraRows, failure))
+    {
+        return false;
+    }
+
+    if (!classExtraTable.loadFromRows(classExtraRows))
+    {
+        failure = "could not load the class registry for regression tests";
+        return false;
+    }
+
+    Game::registerClasses(classExtraTable.classRecords());
+
     const std::optional<std::string> supportScriptText =
         assetFileSystem.readTextFile("Data/scripts/common/event_support.lua");
     const std::optional<std::string> globalScriptText = assetFileSystem.readTextFile("Data/scripts/Global.lua");
@@ -541,13 +558,6 @@ bool loadRegressionGameData(RegressionGameData &data, std::string &failure)
         return false;
     }
 
-    std::vector<std::vector<std::string>> classExtraRows;
-
-    if (!loadTextTableRows(assetFileSystem, engineDataTablePath("class_extra.txt"), classExtraRows, failure))
-    {
-        return false;
-    }
-
     if (!data.classMultiplierTable.applyClassExtraRows(classExtraRows))
     {
         failure = "could not apply class metadata for regression tests";
@@ -694,6 +704,8 @@ bool loadRegressionGameData(RegressionGameData &data, std::string &failure)
         failure = "could not apply map navigation, bolster maps or outdoor travels for regression tests";
         return false;
     }
+
+    mapStats.applyMergedContinentSettings(data.mergedContinentSettingTable);
 
     std::vector<std::vector<std::string>> houseRuleRows;
 

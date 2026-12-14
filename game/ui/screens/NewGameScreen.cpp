@@ -44,13 +44,11 @@ constexpr uint32_t DefaultCreationCharacterDataId = 1;
 constexpr const char *DefaultCreationClassName = "Knight";
 constexpr uint32_t DebugGodLichCharacterDataId = 27;
 constexpr int DebugGodLichStatValue = 100;
+constexpr uint32_t DebugGodLichLearningLevel = 20;
 constexpr uint32_t CharacterCreationVoicePreviewSpeakerKey = 0x43525650u;
 constexpr int32_t UndeadRaceId = 6;
 constexpr int StartingBonusPool = 15;
-constexpr int NeutralBaseStatValue = 11;
 constexpr int MinimumStatOffset = 2;
-constexpr int MaximumStatValue = 25;
-constexpr int BoostedMaximumStatValue = 34;
 constexpr float NameBackspaceInitialRepeatDelaySeconds = 0.35f;
 constexpr float NameBackspaceRepeatIntervalSeconds = 0.065f;
 constexpr size_t MaximumOptionalSkillSelections = 2;
@@ -58,13 +56,6 @@ constexpr size_t MaximumNameLength = 15;
 constexpr std::string_view CreationCompletionErrorText =
     Engine::trNoop("Create Party cannot be completed unless you have assigned all characters 2 extra skills and have "
                    "spent all of your bonus points.");
-
-struct RaceStatRule
-{
-    int baseStep = 1;
-    int droppedStep = 1;
-    int maximumValue = MaximumStatValue;
-};
 
 struct DebugEquipmentItem
 {
@@ -100,7 +91,7 @@ constexpr std::array<DebugEquipmentItem, 11> DebugGodLichEquipment = {{
     {&CharacterEquipment::ring2, &CharacterEquipmentRuntimeState::ring2, 535},         // Ring of Fusion
 }};
 
-constexpr std::array<const char *, 40> OrderedSkillNames = {{
+constexpr std::array<const char *, 44> OrderedSkillNames = {{
     "Staff",
     "Sword",
     "Dagger",
@@ -123,9 +114,13 @@ constexpr std::array<const char *, 40> OrderedSkillNames = {{
     "BodyMagic",
     "LightMagic",
     "DarkMagic",
+    "ArcaneMagic",
+    "Summoning",
     "DarkElfAbility",
     "VampireAbility",
     "DragonAbility",
+    "Fury",
+    "Runes",
     "IdentifyItem",
     "Merchant",
     "RepairItem",
@@ -288,74 +283,6 @@ uint32_t startingCasterClassId(uint32_t classId, const MergedCharacterSelectionC
     return classId;
 }
 
-RaceStatRule raceRuleForBaseStat(int baseStatValue)
-{
-    if (baseStatValue > NeutralBaseStatValue)
-    {
-        return {2, 1, BoostedMaximumStatValue};
-    }
-
-    if (baseStatValue < NeutralBaseStatValue)
-    {
-        return {1, 2, MaximumStatValue};
-    }
-
-    return {1, 1, MaximumStatValue};
-}
-
-std::array<RaceStatRule, static_cast<size_t>(StatId::Count)> raceRulesForStats(
-    const std::array<int, static_cast<size_t>(StatId::Count)> &baseStats)
-{
-    std::array<RaceStatRule, static_cast<size_t>(StatId::Count)> rules = {};
-
-    for (size_t statIndex = 0; statIndex < baseStats.size(); ++statIndex)
-    {
-        rules[statIndex] = raceRuleForBaseStat(baseStats[statIndex]);
-    }
-
-    return rules;
-}
-
-std::array<RaceStatRule, static_cast<size_t>(StatId::Count)> raceRulesForData(
-    const GameDataRepository *pGameData,
-    const std::string &raceName,
-    const std::array<int, static_cast<size_t>(StatId::Count)> &baseStats)
-{
-    std::array<RaceStatRule, static_cast<size_t>(StatId::Count)> rules = raceRulesForStats(baseStats);
-
-    if (pGameData == nullptr)
-    {
-        return rules;
-    }
-
-    const RaceStartingStatsTable::Entry *pEntry = pGameData->raceStartingStatsTable().get(raceName);
-
-    if (pEntry == nullptr)
-    {
-        return rules;
-    }
-
-    for (size_t statIndex = 0; statIndex < static_cast<size_t>(StatId::Count); ++statIndex)
-    {
-        if (pEntry->addSteps[statIndex] > 0)
-        {
-            rules[statIndex].baseStep = pEntry->addSteps[statIndex];
-        }
-
-        if (pEntry->droppedSteps[statIndex] > 0)
-        {
-            rules[statIndex].droppedStep = pEntry->droppedSteps[statIndex];
-        }
-
-        if (pEntry->maximumStats[statIndex] > 0)
-        {
-            rules[statIndex].maximumValue = pEntry->maximumStats[statIndex];
-        }
-    }
-
-    return rules;
-}
-
 void equipDebugGodLichItem(Character &character, const ItemTable *pItemTable, const DebugEquipmentItem &equipmentItem)
 {
     if (pItemTable == nullptr)
@@ -423,7 +350,10 @@ void applyDebugGodLichCharacter(
         // Implants.
         if (!isTaughtOnlySkill(skillName) && !isRulesetSkill(skillName))
         {
-            character.skills[skillName] = {skillName, 200, SkillMastery::Grandmaster};
+            // Learning stays at 20: it is MAW's Ascension, which at 200 raised every spell's cost to the cap (and, before
+            // its cast share, made every cast about 20 times as long) (user, 2026-12-08).
+            const uint32_t level = skillName == "Learning" ? DebugGodLichLearningLevel : 200;
+            character.skills[skillName] = {skillName, level, SkillMastery::Grandmaster};
         }
     }
 
@@ -513,7 +443,7 @@ void NewGameScreen::onEnter()
     m_stage = FlowStage::ContinentSelection;
     m_characterCreationInitialized = false;
     m_selectedContinent = {};
-    m_rulesPanelOpen = false;
+    m_rulesPage = RulesPage::Closed;
     loadRulesets();
 }
 
@@ -909,23 +839,7 @@ const CreationCandidate &NewGameScreen::candidateAt(size_t candidateIndex) const
 
 std::array<int, static_cast<size_t>(StatId::Count)> NewGameScreen::statsForRace(const std::string &raceName) const
 {
-    const std::array<int, static_cast<size_t>(StatId::Count)> defaultStats = {
-        NeutralBaseStatValue,
-        NeutralBaseStatValue,
-        NeutralBaseStatValue,
-        NeutralBaseStatValue,
-        NeutralBaseStatValue,
-        NeutralBaseStatValue,
-        NeutralBaseStatValue
-    };
-
-    if (m_pGameData == nullptr)
-    {
-        return defaultStats;
-    }
-
-    const RaceStartingStatsTable::Entry *pEntry = m_pGameData->raceStartingStatsTable().get(raceName);
-    return pEntry != nullptr ? pEntry->stats : defaultStats;
+    return raceStartingStats(m_pGameData, raceName);
 }
 
 const CharacterDollEntry *NewGameScreen::selectedCharacterEntry() const
@@ -2169,9 +2083,13 @@ void NewGameScreen::selectContinent(const std::string &continentKey)
     // The data reloads under the ruleset, so preview rules built on the old tables go.
     m_pCreationRules.reset();
 
-    if (m_activateRulesetAction && !m_activateRulesetAction(m_ruleset.id, rulesetError))
+    if (m_activateRulesetAction && !m_activateRulesetAction(m_ruleset, rulesetError))
     {
         std::cerr << "New game: " << rulesetError << '\n';
+        // Without a word the click would only seem to stop the music (a Discord report after 3.15).
+        confirm(Engine::tr("The {ruleset} ruleset could not be loaded",
+                           {{"ruleset", Engine::localize(chosenRulesetDefinition().name)}}),
+                Engine::tr("The game's log file, openyamm.log, says why."), {Engine::tr("OK")}, [](int) {});
         return;
     }
 
@@ -2311,6 +2229,17 @@ std::optional<size_t> NewGameScreen::drawSegmentedSwitch(const std::string &id, 
     return clicked;
 }
 
+void NewGameScreen::switchRuleset(const RulesetDefinition &next)
+{
+    const DoomfallOptions doomfall = m_ruleset.options.doomfall;
+    const AdventureScenario scenario = m_ruleset.options.scenario;
+    m_rulesetOptions[m_ruleset.id] = m_ruleset.options;
+    const auto stored = m_rulesetOptions.find(next.id);
+    m_ruleset = {next.id, stored != m_rulesetOptions.end() ? stored->second : next.defaultOptions()};
+    m_ruleset.options.doomfall = doomfall;
+    m_ruleset.options.scenario = scenario;
+}
+
 void NewGameScreen::drawRulesetSwitch()
 {
     if (m_rulesets.size() < 2)
@@ -2331,10 +2260,7 @@ void NewGameScreen::drawRulesetSwitch()
         drawSegmentedSwitch("ruleset", designRect("ContinentSelectionRulesetSwitch"), names, selected, true);
     if (clicked && m_rulesets[*clicked].id != m_ruleset.id)
     {
-        m_rulesetOptions[m_ruleset.id] = m_ruleset.options;
-        const RulesetDefinition &next = m_rulesets[*clicked];
-        const auto stored = m_rulesetOptions.find(next.id);
-        m_ruleset = {next.id, stored != m_rulesetOptions.end() ? stored->second : next.defaultOptions()};
+        switchRuleset(m_rulesets[*clicked]);
     }
     const RulesetDefinition &ruleset = chosenRulesetDefinition();
     const std::string summary =
@@ -2350,10 +2276,7 @@ void NewGameScreen::drawRulesetSwitch()
     label("ContinentSelectionFooterNote", summary);
     if (action("ContinentSelectionRulesButton"))
     {
-        m_rulesDraft = m_ruleset.options;
-        m_rulesScroll = 0;
-        m_rulesContentHeight = 0;
-        m_rulesPanelOpen = true;
+        m_rulesPage = RulesPage::Ruleset;
     }
 }
 
@@ -2410,6 +2333,118 @@ float NewGameScreen::drawRulesSetting(const std::string &id, const std::string &
     return bottom + RulesPixel;
 }
 
+void NewGameScreen::drawAdventureScenarios()
+{
+    const float unit = designScale();
+    Rect row = rulesRect("RulesetRulesScrollViewport", 8);
+    row.width -= 18 * unit; // Leave the scrollbar clear.
+    row.height = 32 * unit;
+    const std::vector<std::string> names = {
+        Engine::tr(adventureScenarioName(AdventureScenario::Original)),
+        Engine::tr(adventureScenarioName(AdventureScenario::RiseOfBaa))};
+    const std::optional<size_t> clicked =
+        drawSegmentedSwitch("scenario", row, names, size_t(m_rulesDraft.scenario), true);
+    if (clicked)
+    {
+        m_rulesDraft.scenario = AdventureScenario(*clicked);
+    }
+
+    const std::array<std::string, 2> descriptions = {
+        Engine::tr("Explore the original campaigns of Enroth, Antagarich and Jadame. Towns and dungeons keep "
+                   "the encounters of your chosen ruleset."),
+        Engine::tr("The Cult of Baa offers a cure for the plague in exchange for obedience. In MM6, MM7 and MM8, "
+                   "its soldiers occupy towns and corrupted creatures roam the countryside.\n\n"
+                   "Defeat the garrisons and contain each outbreak. Some of the infected rise again after death.")};
+    const float padding = 12 * unit;
+    const float width = row.width / 2 - 2 * padding;
+    constexpr float FontSize = 12;
+    const std::array<float, 2> heights = {textBlockHeight(descriptions[0], "menu_lucida", FontSize, width),
+                                         textBlockHeight(descriptions[1], "menu_lucida", FontSize, width)};
+    const float height = std::max(heights[0], heights[1]);
+    row.y += row.height + 4 * unit;
+    for (size_t index = 0; index < descriptions.size(); ++index)
+    {
+        const bool selected = index == size_t(m_rulesDraft.scenario);
+        const Rect card{row.x + float(index) * row.width / 2, row.y, row.width / 2, height + 2 * padding};
+        if (selected)
+        {
+            drawSolidRect(card, RulesDetailFill);
+            drawSolidRect({card.x, card.y, 2 * RulesPixel * unit, card.height}, RulesDetailEdge);
+        }
+        textInRect({card.x + padding, card.y + padding, width, heights[index]}, descriptions[index], "menu_lucida",
+                   FontSize, selected ? RulesSelectedText : 0xffb2c1bfu, false);
+    }
+    row.y += height + 2 * padding;
+    drawSolidRect({row.x, row.y, row.width, std::max(1.0f, RulesPixel * unit)}, RulesDivider);
+    row.y += padding;
+    const std::string note = Engine::tr("Both scenarios keep the main quests, teachers, shops and travel routes. "
+                                        "Other worlds are unchanged.");
+    row.height = textBlockHeight(note, "menu_arrus", 14, row.width);
+    textInRect(row, note, "menu_arrus", 14, RulesSelectedText, true);
+    m_rulesContentHeight = (row.y + row.height - designRect("RulesetRulesScrollViewport").y) / unit + m_rulesScroll + 8;
+}
+
+void NewGameScreen::drawDoomfall()
+{
+    DoomfallOptions &options = m_rulesDraft.doomfall;
+    const float unit = designScale();
+    float y = 8;
+    const auto slider = [&](const std::string &id, const std::string &label, uint8_t &value, int count,
+                            std::string_view (*name)(uint8_t))
+    {
+        const Rect row = rulesRect("RulesetRulesDetail", y);
+        const Rect track{row.x + 6 * unit, row.y + 21 * unit, row.width - 12 * unit, 28 * unit};
+        value = uint8_t(stepSlider(id, track, value, count));
+        labelIn("RulesetRulesDetailTitle", {row.x, row.y, row.width / 2, 16 * unit}, label);
+        textInRect({row.x + row.width / 2, row.y, row.width / 2, 16 * unit},
+                   Engine::trc("doomfall", name(value)), "menu_arrus", 14, RulesSelectedText, true);
+    };
+    const auto describe = [&](const std::string &text, const std::string &warning = {})
+    {
+        float height = drawRulesText("RulesetRulesProgressionText", text, y + 4);
+        height += drawRulesText("RulesetRulesProgressionText", warning, y + 4 + height, RulesWarningText);
+        y += std::max(52.0f, height + 8);
+        const Rect row = rulesRect("RulesetRulesDetail", y + 5);
+        const Rect end = rulesRect("RulesetRulesProgressionSwitch", y);
+        drawSolidRect({row.x, row.y, end.x + end.width - row.x, std::max(1.0f, RulesPixel * unit)}, RulesDivider);
+        y += 14;
+    };
+    const auto percent = [](double factor) { return int(std::round(100 * factor)); };
+    slider("doomfall-difficulty", Engine::tr("Monster difficulty"), options.difficulty, 7, doomfallDifficultyName);
+    const DoomfallDifficultyFactors factors = options.factors();
+    describe(Engine::tr("Health {hp}% · Damage {damage}%\nSpeed {speed}% · Spell skill {spell}%\n"
+                        "Kill XP +{xp}% · Loot upgrade chance {loot}%",
+                        {{"hp", percent(factors.health)}, {"damage", percent(factors.damage)},
+                         {"speed", percent(factors.speed)}, {"spell", percent(factors.spell)},
+                         {"xp", factors.killXpBonusPercent}, {"loot", factors.lootUpgradePercent}}));
+
+    slider("doomfall-density", Engine::tr("Monster density"), options.density, 5, doomfallDensityName);
+    describe(Engine::tr("Group size where space permits\nEncounters {encounters}% · Placed groups {placed}%",
+                        {{"encounters", percent(options.encounterFactor())},
+                         {"placed", percent(options.reserveFactor())}}),
+             options.density >= 3 ? Engine::tr("High monster density can lower FPS.") : "");
+
+    slider("doomfall-bosses", Engine::tr("Bosses"), options.bosses, 5, doomfallBossesName);
+    describe(m_ruleset.isStandard()
+                 ? Engine::tr("Give some enemies MAW boss abilities. Rare Omnipotent bosses have several.")
+                 : Engine::tr("Adjust the number of bosses. Off keeps MAW's own boss rules."));
+
+    const Rect row = rulesRect("RulesetRulesDetail", y);
+    const Rect toggle{row.x + row.width - 74 * unit, row.y, 68 * unit, 28 * unit};
+    labelIn("RulesetRulesDetailTitle", {row.x, row.y, row.width - 80 * unit, toggle.height},
+            Engine::tr("Scale XP and gold with density"));
+    if (button("doomfall-rewards", toggle, "", options.densityRewards ? "toggle_on" : "toggle_off"))
+    {
+        options.densityRewards = !options.densityRewards;
+    }
+    textInRect({toggle.x + toggle.width * 0.42f, toggle.y, toggle.width * 0.46f, toggle.height},
+               options.densityRewards ? Engine::tr("On") : Engine::tr("Off"),
+               "menu_lucida", 12, RulesSelectedText, true);
+    const std::string rewards = Engine::tr("With these settings, kills grant {xp}% XP and {gold}% gold.",
+        {{"xp", percent(options.killExperienceFactor())}, {"gold", percent(options.rewardFactor())}});
+    m_rulesContentHeight = y + std::max(28.0f, drawRulesText("RulesetRulesProgressionText", rewards, y)) + 8;
+}
+
 void NewGameScreen::drawRulesPanel()
 {
     const RulesetDefinition &ruleset = chosenRulesetDefinition();
@@ -2419,13 +2454,16 @@ void NewGameScreen::drawRulesPanel()
     loadDesign("gameplay/ruleset_rules");
     beginDesign("RulesetRules");
     drawDesign();
-    label("RulesetRulesTitle", panel.title.empty()
+    const bool doomfall = m_rulesPage == RulesPage::Doomfall;
+    const bool scenario = m_rulesPage == RulesPage::Scenario;
+    label("RulesetRulesTitle", scenario ? Engine::tr("Adventure scenario")
+                                   : doomfall ? Engine::tr("Doomfall") : panel.title.empty()
                                    ? Engine::tr("{ruleset} Rules", {{"ruleset", Engine::localize(ruleset.name)}})
                                    : Engine::localize(panel.title));
-    label("RulesetRulesStep", Engine::localize(panel.subtitle));
+    label("RulesetRulesStep", Engine::localize(doomfall || scenario ? ruleset.name : panel.subtitle));
 
     // A quiet link to the ruleset's player's guide, when it has one.
-    if (!ruleset.guideUrl.empty())
+    if (m_rulesPage == RulesPage::Ruleset && !ruleset.guideUrl.empty())
     {
         const Rect guideRect = designRect("RulesetRulesGuideLink");
         const bool hovered = !modalOpen() && pointerInside(guideRect);
@@ -2441,7 +2479,9 @@ void NewGameScreen::drawRulesPanel()
     // Doom, Road to Insanity and Beyond Madness set the difficulty; Austerity keeps the chosen one.
     const bool challengeDifficulty = rulesetChallengeModeDifficulty(draft.challengeMode).has_value();
     label("RulesetRulesNote",
-          choices.difficulties.empty() ? Engine::tr("Chosen once for the whole adventure.")
+          doomfall && !draft.difficultyLocked() && draft.challengeMode == RulesetChallengeMode::None
+              ? Engine::tr("Change future encounters in Settings under Gameplay.")
+          : doomfall || scenario || choices.difficulties.empty() ? Engine::tr("Chosen once for the whole adventure.")
           : challengeDifficulty
               ? Engine::tr("{challenge} sets the difficulty for the whole adventure; preferences can change.",
                            {{"challenge", challengeName}})
@@ -2452,18 +2492,31 @@ void NewGameScreen::drawRulesPanel()
     if (action("RulesetRulesBackButton") || (m_escapePressed && !modalOpen()))
     {
         m_escapePressed = false;
-        m_rulesPanelOpen = false;
+        m_rulesPage = RulesPage::Closed;
         return;
     }
     if (action("RulesetRulesDefaultsButton"))
     {
-        draft = ruleset.defaultOptions();
+        if (scenario)
+        {
+            draft.scenario = AdventureScenario::Original;
+        }
+        else if (doomfall)
+        {
+            draft.doomfall = {};
+        }
+        else
+        {
+            draft = ruleset.defaultOptions();
+            draft.doomfall = m_ruleset.options.doomfall;
+            draft.scenario = m_ruleset.options.scenario;
+        }
     }
-    if (action("RulesetRulesApplyButton", ruleset.offers(draft)))
+    if (action("RulesetRulesApplyButton", ruleset.offers(draft), scenario ? Engine::tr("Use This Scenario") : ""))
     {
         m_ruleset.options = draft;
         m_rulesetOptions[ruleset.id] = draft;
-        m_rulesPanelOpen = false;
+        m_rulesPage = RulesPage::Closed;
         return;
     }
 
@@ -2471,6 +2524,18 @@ void NewGameScreen::drawRulesPanel()
     const Rect viewport = designRect("RulesetRulesScrollViewport");
     scrollViewport(viewport, m_rulesContentHeight, m_rulesScroll);
     setDesignClip(viewport);
+    if (scenario)
+    {
+        drawAdventureScenarios();
+        setDesignClip(std::nullopt);
+        return;
+    }
+    if (doomfall)
+    {
+        drawDoomfall();
+        setDesignClip(std::nullopt);
+        return;
+    }
 
     // Left column: the difficulty table, the chosen level's rules and the credits. A ruleset without difficulties
     // (Standard) shows its summary there instead.
@@ -2558,7 +2623,7 @@ void NewGameScreen::drawRulesPanel()
     std::string credits;
     for (const std::string &credit : ruleset.credits)
     {
-        credits += (credits.empty() ? "" : "; ") + credit;
+        credits += (credits.empty() ? "" : "; ") + Engine::localize(credit);
     }
     if (!credits.empty())
     {
@@ -2755,7 +2820,7 @@ bool NewGameScreen::continentOffered(const std::string &continentKey) const
 void NewGameScreen::drawContinentSelection(float deltaSeconds)
 {
     static_cast<void>(deltaSeconds);
-    if (m_rulesPanelOpen)
+    if (m_rulesPage != RulesPage::Closed)
     {
         drawRulesPanel();
         return;
@@ -2764,6 +2829,11 @@ void NewGameScreen::drawContinentSelection(float deltaSeconds)
     beginDesign("ContinentSelection");
     const std::vector<RulesetStartCard> &startCards = chosenRulesetDefinition().startCards;
     drawDesign();
+    // Escape closes an open message (drawConfirmation), not the screen.
+    if (modalOpen())
+    {
+        m_escapePressed = false;
+    }
     drawRulesetSwitch();
     std::string chosenContinent;
     if (!startCards.empty())
@@ -2836,10 +2906,27 @@ void NewGameScreen::drawContinentSelection(float deltaSeconds)
         cancelCreation();
         return;
     }
+    const std::string scenario = Engine::tr(adventureScenarioName(m_ruleset.options.scenario));
+    if (action("ContinentSelectionScenarioButton", true, Engine::tr("Scenario · {name}", {{"name", scenario}})))
+    {
+        m_rulesPage = RulesPage::Scenario;
+    }
+    if (action("ContinentSelectionDoomfallButton", true,
+               m_ruleset.options.doomfall.active() ? Engine::tr("Doomfall · On") : ""))
+    {
+        m_rulesPage = RulesPage::Doomfall;
+    }
+    if (m_rulesPage != RulesPage::Closed)
+    {
+        m_rulesDraft = m_ruleset.options;
+        m_rulesScroll = 0;
+        m_rulesContentHeight = 0;
+    }
     if (!chosenContinent.empty())
     {
         selectContinent(chosenContinent);
     }
+    drawConfirmation();
 }
 
 std::string NewGameScreen::drawStartCards(const std::vector<RulesetStartCard> &cards)
@@ -2915,17 +3002,7 @@ size_t NewGameScreen::requiredSkillCount(const CreationState &state) const
 
 std::array<RaceStatLine, CreationStatCount> NewGameScreen::raceStatLinesForState(const CreationState &state) const
 {
-    const std::array<RaceStatRule, static_cast<size_t>(StatId::Count)> rules =
-        raceRulesForData(m_pGameData, candidateForState(state).raceName, state.baseStats);
-    std::array<RaceStatLine, CreationStatCount> lines = {};
-
-    for (size_t index = 0; index < CreationStatCount; ++index)
-    {
-        lines[index] = {state.baseStats[index], rules[index].maximumValue, rules[index].baseStep,
-                        rules[index].droppedStep};
-    }
-
-    return lines;
+    return raceStatLines(m_pGameData, candidateForState(state).raceName, state.baseStats);
 }
 
 CreationPartyMember NewGameScreen::creationPartyMember(const CreationState &state) const

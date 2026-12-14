@@ -81,7 +81,7 @@ public:
         std::mt19937 &rng) const;
     // A reagent's item level is a third of the lower of its drop level and the party's total level, an eighth in
     // Austerity (IT:1110-1123); the level raises its power in the mix. A spellbook found outside a shop is sealed: it
-    // becomes its school's Magic Book (971-979) and keeps the book's id in craftState (SP:3708-3726).
+    // becomes its school's Magic Book (971-979; Arcane 980) and keeps the book's id in craftState (SP:3708-3726).
     void rollPlainItem(
         InventoryItem &item,
         const ItemDefinition &itemDefinition,
@@ -278,10 +278,13 @@ public:
         const ItemRulesetFields &fields,
         int wearerLevel) const;
 
-    // The level a Celestial item scales to on a wearer of `wearerLevel`.
+    // The level a Celestial item scales to on a wearer of `wearerLevel`: at most 600, 1000 in Beyond Madness.
     double celestialLevel(int wearerLevel) const;
+    // Primordial power at the capped wearer level.
+    int celestialPower(int wearerLevel) const;
     // A Celestial item as it is at its wearer's level: the item power and the enchantment strengths of a Primordial
-    // one there (updateCelestialItem, IT:1622-1661). Other items come back as they are.
+    // one there (updateCelestialItem, IT:1622-1661), growing on past the tops where drops stop (DEVIATIONS 221).
+    // Other items come back as they are.
     InventoryItem celestialAtLevel(const InventoryItem &item, const ItemDefinition &itemDefinition, int wearerLevel) const;
     // What an artifact gives at the party's level (MawCore/Artifacts.lua BonusesOf, budget unit at the total level);
     // Pandora's Cube's quality raises its positive stats and resistances (MAW f178d17c).

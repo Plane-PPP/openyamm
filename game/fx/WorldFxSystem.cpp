@@ -1,4 +1,5 @@
 #include "game/fx/WorldFxSystem.h"
+#include "game/content/ContentManifest.h"
 #include "game/fx/ActorModelAim.h"
 
 #include "game/gameplay/ActorAiTrace.h"
@@ -12,6 +13,7 @@
 #include "game/fx/TalkPortraitFrame.h"
 #include "game/fx/import/EffectDefinitionLoader.h"
 #include "game/gameplay/ActorBehaviorRuntime.h"
+#include "game/gameplay/ClassAbilityLooks.h"
 #include "game/gameplay/GameplayFxService.h"
 #include "game/gameplay/GameplayProjectileService.h"
 #include "game/gameplay/ActorModelPresentation.h"
@@ -19,6 +21,8 @@
 #include "game/maps/MapDeltaData.h"
 #include "game/party/PartySpellSystem.h"
 #include "game/party/SpellIds.h"
+#include "game/party/SpellSchool.h"
+#include "game/rules/ClassAbilities.h"
 #include "game/tables/MonsterProjectileTable.h"
 #include "game/tables/ItemTable.h"
 #include "game/tables/ObjectTable.h"
@@ -42,6 +46,8 @@ namespace OpenYAMM::Game
 {
 namespace
 {
+constexpr float LookRange = 2048.0f;
+
 // A talk portrait's head: skin joints named for it (MM9's "Bip01 Head", "FHP Head", "Xhead", "Xheadpiv").
 bool isHeadJointName(const std::string &name)
 {
@@ -162,6 +168,11 @@ constexpr float DrainFlightSpeed = 1100.0f;
 constexpr float DrainFlightMinSeconds = 0.45f;
 constexpr float DrainFlightMaxSeconds = 1.3f;
 constexpr float DrainFlightBow = 140.0f;
+// Thunder Rune's lightning leaps from the struck monster to the next in a short, quick arc.
+constexpr float SpellJumpSpeed = 2600.0f;
+constexpr float SpellJumpMinSeconds = 0.08f;
+constexpr float SpellJumpMaxSeconds = 0.25f;
+constexpr float SpellJumpBow = 45.0f;
 // A drain striking a crowd (Souldrinker) sends at most this many lives back at once, so their trails stay readable.
 constexpr size_t MaxDrainFlights = 8;
 // Flights to and from the party end or start this far in front of its eyes, and a little lower, so they neither fill
@@ -185,7 +196,6 @@ constexpr float PartyAuraDrop = 75.0f;
 constexpr float PartyHitReach = 224.0f;
 constexpr float PartyHitBodyDrop = 80.0f;
 constexpr float PartyHitDistance = 160.0f;
-constexpr float PartyHitTanHalfVerticalFov = 0.57735f;
 constexpr float PartyHitDropY = 0.3f;
 constexpr float PartyHitMinY = -0.6f;
 constexpr float PartyHitMaxY = 0.3f;
@@ -226,7 +236,8 @@ std::array<float, 3> partyHitShownPosition(
     const float sourceUp = dot(toSource, up);
 
     // Screen position (fractions of the half-width and half-height from the centre) of where the hit came from.
-    const float tanHalfHorizontalFov = PartyHitTanHalfVerticalFov * std::max(world.gameplayViewAspectRatio(), 0.1f);
+    const float tanHalfVerticalFov = std::tan(world.gameplayViewVerticalFovDegrees() * 3.14159265f / 360.0f);
+    const float tanHalfHorizontalFov = tanHalfVerticalFov * std::max(world.gameplayViewAspectRatio(), 0.1f);
     float screenX = 0.0f;
     float screenY = -PartyHitDropY;
     float edge = 0.0f;
@@ -241,7 +252,7 @@ std::array<float, 3> partyHitShownPosition(
             : side * PartyHitEdgeX;
         edge = std::clamp((std::abs(azimuth) - halfHorizontalFov) / PartyHitEdgeBlend, 0.0f, 1.0f);
         const float frontY = std::clamp(
-            sourceUp / sourceAcross / PartyHitTanHalfVerticalFov - PartyHitDropY, PartyHitMinY, PartyHitMaxY);
+            sourceUp / sourceAcross / tanHalfVerticalFov - PartyHitDropY, PartyHitMinY, PartyHitMaxY);
         screenY = frontY + (PartyHitEdgeY - frontY) * edge;
     }
     scale = PartyHitScale + (PartyHitEdgeScale - PartyHitScale) * edge;
@@ -250,7 +261,7 @@ std::array<float, 3> partyHitShownPosition(
     for (size_t axis = 0; axis < 3; ++axis)
     {
         shown[axis] = forward[axis] + right[axis] * screenX * tanHalfHorizontalFov
-            + up[axis] * screenY * PartyHitTanHalfVerticalFov;
+            + up[axis] * screenY * tanHalfVerticalFov;
     }
     const float length = std::sqrt(dot(shown, shown));
     return {world.partyX() + shown[0] / length * PartyHitDistance,
@@ -512,7 +523,9 @@ std::array<float, 3> partyStandOffPoint(const std::array<float, 3> &partyEyes, c
     return {partyEyes[0] + delta[0] * reach, partyEyes[1] + delta[1] * reach, partyEyes[2] + delta[2] * reach};
 }
 
-std::optional<std::array<float, 3>> actorCenterPosition(GameSession &session, size_t actorIndex)
+// The middle of an actor's drawn body (with its ground lift), where effects on it play.
+std::optional<std::array<float, 3>> actorCenterPosition(
+    GameSession &session, const WorldFxSystem &fx, size_t actorIndex)
 {
     IGameplayWorldRuntime *pWorldRuntime = session.activeWorldRuntime();
     GameplayRuntimeActorState actorState = {};
@@ -524,7 +537,8 @@ std::optional<std::array<float, 3>> actorCenterPosition(GameSession &session, si
     return std::array<float, 3>{
         actorState.preciseX,
         actorState.preciseY,
-        actorState.preciseZ + static_cast<float>(actorState.height) * 0.5f
+        actorState.preciseZ + fx.groundLift(actorIndex, actorState.preciseX, actorState.preciseY, actorState.preciseZ)
+            + static_cast<float>(actorState.height) * 0.5f
     };
 }
 
@@ -610,6 +624,7 @@ void WorldFxSystem::reset()
     m_beams.clear();
     m_wardLinks.clear();
     m_scriptedActorEffects.clear();
+    stopWhirlwindLoop();
     processNamedEffectAudio();
     for (const auto &[key, instanceId] : m_namedSoundInstances)
     {
@@ -650,9 +665,12 @@ void WorldFxSystem::reset()
     m_projectileTrailStates.clear();
     m_persistentImpactLights.clear();
     m_seenImpactIds.clear();
+    m_spellGeometry = {};
     m_projectileImpactEffectRebinds.clear();
     m_attachedImpactEffects.clear();
+    m_actorHoldEffects.clear();
     m_projectileFlightEffects.clear();
+    m_trapSettledEffects.clear();
     m_spellVisualFlights.clear();
     m_partyAuraEffects.clear();
 }
@@ -748,6 +766,7 @@ bool WorldFxSystem::buildActorModelBinding(const std::string &descriptor, std::s
         }
         ActorModelBinding binding;
         binding.asset = loaded.asset;
+        binding.infected = entry["infected"].as<bool>(false);
         if (const YAML::Node ambient = entry["ambient_effect"])
         {
             binding.ambientEffect = ambient["id"].as<std::string>();
@@ -1378,8 +1397,11 @@ void WorldFxSystem::stopActorChargeFx(ActorModelInstance &model, EffectStopMode 
 {
     for (EffectHandle &effect : model.chargeEffects)
     {
-        m_namedEffects.stop(effect, mode);
-        effect = {};
+        if (effect != EffectHandle{})
+        {
+            m_namedEffects.stop(effect, mode);
+            effect = {};
+        }
     }
 }
 
@@ -1616,7 +1638,8 @@ std::optional<std::array<float, 3>> WorldFxSystem::scriptedActorEffectPoint(cons
         }
     }
     const float height = float(state.bodyHeight > 0 ? state.bodyHeight : state.height);
-    return std::array<float, 3>{state.preciseX, state.preciseY, state.preciseZ + 0.5f * height};
+    const float lift = groundLift(effect.actorIndex, state.preciseX, state.preciseY, state.preciseZ);
+    return std::array<float, 3>{state.preciseX, state.preciseY, state.preciseZ + lift + 0.5f * height};
 }
 
 void WorldFxSystem::updateScriptedActorEffects(const IGameplayWorldRuntime &world)
@@ -1705,7 +1728,6 @@ bool WorldFxSystem::updateActorLook(ActorModelInstance &model, const GameplayRun
     // The party's eyes (the camera), seen from the head pivot at its rest height. The look eases back to the clip's
     // own head when the party is behind the reach of the turn, far away, or the actor is dying. It is decided and
     // applied at most 30 times a second (15 beyond the animation LOD distance), each actor on its own phase.
-    constexpr float LookRange = 2048.0f;
     constexpr float BehindMargin = 0.35f;
     constexpr float EaseSeconds = 0.18f;
     // An idle turret's scan pitch (and its return to it from a held aim) eases slowly.
@@ -1784,19 +1806,87 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
     {
         return;
     }
-    const uint32_t syncPass = ++m_actorModelSyncPass;
+    ++m_actorModelSyncPass;
+    syncActorModelRange(world, worldDeltaSeconds, liveActorIndex, liveDeltaSeconds, {});
+}
+
+void WorldFxSystem::syncActorModelRange(const IGameplayWorldRuntime &world, float worldDeltaSeconds,
+    std::optional<size_t> liveActorIndex, float liveDeltaSeconds, std::span<const size_t> revealed)
+{
+    const uint32_t syncPass = m_actorModelSyncPass;
     const MonsterTable *pMonsters = world.monsterTable();
-    for (size_t index = 0; pMonsters != nullptr && index < world.mapActorCount(); ++index)
+    const float partyX = world.partyX();
+    const float partyY = world.partyY();
+    const size_t count = revealed.empty() ? world.mapActorCount() : revealed.size();
+    size_t kept = 0;
+    // A longer fidget can still be playing after the AI returns to standing. Advance that clock
+    // exactly once per frame, but let the normal path handle its last tick and the blend to standing.
+    // Attack follow-through and clips with side effects always run live.
+    const auto deferPose = [&](ActorModelInstance &model, float ticks)
     {
-        const float deltaSeconds = index == liveActorIndex ? liveDeltaSeconds : worldDeltaSeconds;
+        if (model.followClip != UINT32_MAX)
+        {
+            const float next = model.followTime + worldDeltaSeconds;
+            if (!model.followStandingOnly || next >= model.pBinding->asset->clips[model.followClip].durationSeconds)
+            {
+                return false;
+            }
+            model.followTime = next;
+        }
+        model.previousTime = ticks;
+        model.deferredSeconds += worldDeltaSeconds;
+        return true;
+    };
+    const auto modelScale = [](const ActorModelBinding &binding, const MonsterEntry &monster,
+        float visualScale, float drawScale, int bodyHeight)
+    {
+        const float sizeScale = drawScale > 0.0f ? drawScale
+            : monster.height > 0 && bodyHeight > 0 ? float(bodyHeight) / monster.height : 1.0f;
+        return binding.scale * visualScale * sizeScale;
+    };
+    for (size_t i = 0; pMonsters != nullptr && i < count; ++i)
+    {
+        const size_t index = revealed.empty() ? i : revealed[i];
+        auto instance = m_actorModels.find(index);
+        // Only continue a deferral that passed all the binding and clip checks below. A reveal
+        // always takes the full path in finishActorPoses, before the first visible frame.
+        if (instance != m_actorModels.end() && instance->second.deferredSeconds > 0.0f
+            && instance->second.outsideView && worldDeltaSeconds > 0.0f && index != liveActorIndex
+            && !m_pAnimationTrace && !goneCorpse(index))
+        {
+            ActorModelInstance &model = instance->second;
+            GameplayIdleActorPose pose;
+            if (world.idleActorPose(index, pose) && pose.actorId == model.actorId && pose.monsterId == model.monsterId
+                && uint8_t(pose.animation) == model.previousState && pose.x == model.previousX
+                && pose.y == model.previousY && pose.z == model.previousFootZ && model.pBinding
+                && (model.pBinding->lookNodes.empty() || std::abs(pose.x - partyX) >= LookRange
+                    || std::abs(pose.y - partyY) >= LookRange
+                    || std::hypot(pose.x - partyX, pose.y - partyY) >= LookRange))
+            {
+                const MonsterEntry *monster = pMonsters->findById(pose.monsterId);
+                if (monster && model.previousScale == modelScale(*model.pBinding, *monster,
+                    pose.visualScale, pose.drawScale, pose.bodyHeight) && deferPose(model, pose.ticks))
+                {
+                    model.syncPass = syncPass;
+                    ++kept;
+                    continue;
+                }
+            }
+        }
+
         GameplayRuntimeActorState state;
-        if (!world.actorRuntimeState(index, state) || state.isInvisible)
+        const bool hasState = world.actorRuntimeState(index, state);
+        // A monster Time Stop holds keeps its pose: its clips, sway and gait stand still with it.
+        const bool timeStopped = hasState && state.arcane.timeStopRemainingSeconds > 0.0f && !state.isDead;
+        float deltaSeconds =
+            timeStopped ? 0.0f : index == liveActorIndex ? liveDeltaSeconds : worldDeltaSeconds;
+        if (!hasState || state.isInvisible)
         {
             // A NoCorpse actor turns invisible when it dies; its burning model finishes the death and burns out.
-            const auto remains = m_actorModels.find(index);
-            if (remains != m_actorModels.end() && burningRemains(remains->second, deltaSeconds))
+            if (instance != m_actorModels.end() && burningRemains(instance->second, deltaSeconds))
             {
-                remains->second.syncPass = syncPass;
+                instance->second.syncPass = syncPass;
+                ++kept;
             }
             continue;
         }
@@ -1805,7 +1895,6 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         {
             continue;
         }
-        auto instance = m_actorModels.find(index);
         // The binding follows from the monster; an existing model of the same monster keeps its lookup.
         const ActorModelBinding *pBinding = instance != m_actorModels.end()
             && instance->second.monsterId == state.monsterId ? instance->second.pBinding : nullptr;
@@ -1836,10 +1925,51 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         {
             const Engine::ModelInstanceHandle handle = m_models.create(binding.asset);
             m_models.setMaterialVariant(handle, binding.materialVariant);
+            m_models.setInfected(handle, binding.infected);
             m_models.setAttachments(handle, binding.attachments);
             instance = m_actorModels.emplace(index, ActorModelInstance{handle, state.actorId, state.monsterId}).first;
         }
         instance->second.syncPass = syncPass;
+        ++kept;
+        ActorModelInstance &model = instance->second;
+        const float scale = modelScale(binding, *pMonster, state.visualScale, state.drawScale, state.bodyHeight);
+        const float partyDistance = std::hypot(state.preciseX - partyX, state.preciseY - partyY);
+        // Visibility last frame is only a hint. Delay a settled, event-free pose until this frame's camera
+        // is known. The actor clock keeps running in the world. Anything with a side effect stays live.
+        if (model.outsideView && model.initialized && deltaSeconds > 0.0f && index != liveActorIndex
+            && !m_pAnimationTrace && !state.isDead && !state.dormant && !state.hasAimTarget
+            && (state.animationState == ActorAiAnimationState::Standing
+                || state.animationState == ActorAiAnimationState::Bored)
+            && model.previousState == uint8_t(state.animationState) && !model.scripted && !model.casting
+            && state.scriptedClip.empty() && !state.castingSpell && !model.presentedGait
+            && model.previousX == state.preciseX && model.previousY == state.preciseY
+            && model.previousFootZ == state.preciseZ && model.previousScale == scale
+            && model.markedClip == UINT32_MAX && !model.pendingRelease
+            && !model.pSocketEffects && binding.clipEvents.empty() && !binding.clipSounds
+            && binding.ambientEffect.empty() && !binding.traverseNode && !state.aimScanning
+            && (binding.lookNodes.empty() || (model.lookYaw == 0.0f && model.lookPitch == 0.0f
+                && !state.looksAtHeldTarget && partyDistance >= LookRange))
+            && (!state.pHeldItems || state.pHeldItems->empty()) && model.heldItemKeys.empty()
+            && !state.shield.present && state.hitFlash == 0.0f && deferPose(model, state.animationTimeTicks))
+        {
+            continue;
+        }
+        // Deferred time belongs to the pose. A continuing fidget already consumed it above.
+        const float frameSeconds = deltaSeconds;
+        if (model.deferredSeconds > 0.0f)
+        {
+            // Catch up an uninterrupted idle blend. A new action starts on its own frame.
+            if (!timeStopped && model.previousState == uint8_t(state.animationState) && state.scriptedClip.empty())
+            {
+                deltaSeconds += model.deferredSeconds;
+            }
+            model.deferredSeconds = 0.0f;
+        }
+        model.previousFootZ = state.preciseZ;
+        model.previousScale = scale;
+        // Everything the body shows from here on (pose, shield, sockets, flames) stands on the drawn ground.
+        instance->second.groundLift = groundLift(index, state.preciseX, state.preciseY, state.preciseZ);
+        state.preciseZ += instance->second.groundLift;
         syncActorHeldItems(instance->second, binding, state);
         m_models.setOutlineColor(instance->second.handle, 0);
         m_models.setHitFlash(instance->second.handle, state.hitFlash);
@@ -1852,12 +1982,7 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         {
             continue;
         }
-        ActorModelInstance &model = instance->second;
         model.pBinding = &binding;
-        // A placement's draw_scale, else its height over its descriptor's (a map's size variant).
-        const float sizeScale = state.drawScale > 0.0f ? state.drawScale
-            : pMonster->height > 0 && state.bodyHeight > 0 ? float(state.bodyHeight) / pMonster->height : 1.0f;
-        const float scale = binding.scale * state.visualScale * sizeScale;
         model.fxScale = scale / binding.fxReferenceScale;
         const float distance = std::hypot(state.preciseX - model.previousX, state.preciseY - model.previousY);
         const bool teleported = model.initialized && distance > std::max(256.0f, scale * 8.0f);
@@ -2201,8 +2326,9 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         }
         Engine::ModelAnimationLayer layer;
         bool backwardsChanged = false;
-        const bool locomoting = binding.strideLength > 0.0f
-            && (state.animationState == ActorAiAnimationState::Walking || attackMoving || holdGait);
+        const bool locomoting = actorModelLocomotes(binding.strideLength > 0.0f,
+            state.animationState == ActorAiAnimationState::Walking, attackMoving, holdGait,
+            scripted && state.scriptedClipOverMotion);
         // After an attack the legs blend to the stand at once: holding them would add a second blend.
         model.presentedGait = locomoting && !attacking;
         model.locomoted = locomoting;
@@ -2231,9 +2357,10 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         // Follow-through of a finished marked action: the whole body while the actor stands, the upper body over the
         // gait while it walks. It continues the action's clip, so the state change starts no blend.
         bool continuingFollow = false;
+        float blendSeconds = deltaSeconds;
         if (model.followClip != UINT32_MAX)
         {
-            model.followTime += deltaSeconds;
+            model.followTime += frameSeconds;
             const bool standing = state.animationState == ActorAiAnimationState::Standing;
             if (scripted || teleported || model.followTime >= binding.asset->clips[model.followClip].durationSeconds
                 || (model.followStandingOnly && !standing)
@@ -2241,6 +2368,8 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
                 || (locomoting && !binding.upperBodyMask) || (!locomoting && !standing))
             {
                 model.followClip = UINT32_MAX;
+                // This transition starts now, even if the previous pose was deferred for longer.
+                blendSeconds = frameSeconds;
             }
             else if (locomoting)
             {
@@ -2300,7 +2429,6 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         // unchanged clip time only recomposes the joint hierarchy. The distances are for a man-sized body: a larger
         // one fills the screen as a man nearer would, so its distance counts in proportion (the Dragon King, 1 700
         // tall, flies his whole landing inside his Land clip: sampled at 8 Hz across the arena he jumped).
-        const float partyDistance = std::hypot(state.preciseX - world.partyX(), state.preciseY - world.partyY());
         constexpr float LodReferenceBodyHeight = 200.0f;
         const float lodDistance = partyDistance * LodReferenceBodyHeight
             / std::max(LodReferenceBodyHeight, float(state.bodyHeight));
@@ -2351,7 +2479,7 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
             traceActorAnimation(index, model, clip, presentedTime, presentedLayer,
                 (restart && !continuingFollow) || backwardsChanged, transitionSeconds, speed, deltaSeconds);
         }
-        m_models.sampleBlended(model.handle, clip, time, transform, deltaSeconds, transitionSeconds,
+        m_models.sampleBlended(model.handle, clip, time, transform, blendSeconds, transitionSeconds,
             layer, (restart && !continuingFollow) || backwardsChanged, sampleStep);
         model.transform = transform;
         const std::optional<Engine::ModelBurn> burn = actorBurn(model);
@@ -2386,6 +2514,11 @@ void WorldFxSystem::syncActorModels(const IGameplayWorldRuntime &world, float wo
         model.casting = casting;
         model.scripted = scripted;
         model.previousImpact = !scripted && state.attackImpactTriggered;
+    }
+    // The full pass visits each index exactly once. Only sweep when some models lost their actors.
+    if (!revealed.empty() || kept == m_actorModels.size())
+    {
+        return;
     }
     for (auto iterator = m_actorModels.begin(); iterator != m_actorModels.end();)
     {
@@ -2631,6 +2764,20 @@ bool WorldFxSystem::configureCorpseSatchels(const Engine::AssetFileSystem &asset
     return true;
 }
 
+void WorldFxSystem::setCorpseSatchels(bool enabled)
+{
+    if (enabled == m_corpseSatchels)
+    {
+        return;
+    }
+    m_corpseSatchels = enabled;
+    for (const auto &[index, corpse] : m_corpseSatchelStates)
+    {
+        m_models.destroy(corpse.handle);
+    }
+    m_corpseSatchelStates.clear();
+}
+
 void WorldFxSystem::syncBeams(IGameplayWorldRuntime &world, float deltaSeconds)
 {
     EventRuntimeState *pState = world.eventRuntimeState();
@@ -2858,14 +3005,26 @@ void WorldFxSystem::syncCorpseSatchels(const IGameplayWorldRuntime &world, float
     }
     // One pass over the actors, each state read once, with the ordered satchels walked alongside. A satchel goes when
     // its actor is no longer a fallen body (revived, gone invisible, or its slot reused by another actor).
+    // With satchels off (Keep bodies) only a body that burns up gets one, nothing of it staying to loot; its satchel
+    // stays once the burnt model is released.
     auto next = m_corpseSatchelStates.begin();
     for (size_t index = 0; index < actorCount; ++index)
     {
+        auto found = next != m_corpseSatchelStates.end() && next->first == index ? next : m_corpseSatchelStates.end();
+        const auto burning = m_actorModels.find(index);
+        const bool burnsUp = burning != m_actorModels.end() && burning->second.pBinding != nullptr
+            && burning->second.pBinding->burn;
+        if (!m_corpseSatchels && !burnsUp && found == m_corpseSatchelStates.end())
+        {
+            continue;
+        }
         GameplayRuntimeActorState state;
-        const bool fallen = world.actorRuntimeState(index, state) && !state.isInvisible
+        const bool hasState = world.actorRuntimeState(index, state);
+        const bool satchelled = m_corpseSatchels || burnsUp
+            || (found != m_corpseSatchelStates.end() && found->second.actorId == state.actorId);
+        const bool fallen = satchelled && hasState && !state.isInvisible
             && (state.isDead || state.animationState == ActorAiAnimationState::Dying
                 || state.animationState == ActorAiAnimationState::Dead);
-        auto found = next != m_corpseSatchelStates.end() && next->first == index ? next : m_corpseSatchelStates.end();
         if (found != m_corpseSatchelStates.end())
         {
             ++next;
@@ -2906,7 +3065,8 @@ void WorldFxSystem::syncCorpseSatchels(const IGameplayWorldRuntime &world, float
             {
                 const Engine::ModelBounds *pPose =
                     model != m_actorModels.end() ? m_models.cullingBounds(model->second.handle) : nullptr;
-                const float height = pPose != nullptr && pPose->valid ? pPose->max[2] - state.preciseZ
+                const float height = pPose != nullptr && pPose->valid
+                    ? pPose->max[2] - state.preciseZ - model->second.groundLift
                     : float(state.bodyHeight > 0 ? state.bodyHeight : state.height);
                 corpse.sinkDepth = std::max(height, 16.0f) + 8.0f;
                 corpse.restSeconds = 0.0f;
@@ -2934,8 +3094,9 @@ void WorldFxSystem::syncCorpseSatchels(const IGameplayWorldRuntime &world, float
         {
             const CorpseSinkPresentation presentation = corpseSinkPresentation(corpse.restSeconds);
             m_models.setCoverage(corpse.handle, presentation.satchelCoverage);
+            const float lift = groundLift(index, state.preciseX, state.preciseY, state.preciseZ);
             m_models.setTransform(corpse.handle, Engine::gltfModelPlacement(
-                {state.preciseX, state.preciseY, state.preciseZ - 2.0f}, corpse.yaw,
+                {state.preciseX, state.preciseY, state.preciseZ + lift - 2.0f}, corpse.yaw,
                 UnitsPerMetre * presentation.satchelScale));
         }
     }
@@ -3010,14 +3171,16 @@ void WorldFxSystem::syncPlayerBodies(std::span<const PlayerBody> bodies, float d
         const float previousY = model.y;
         const float offsetX = body.x - model.x;
         const float offsetY = body.y - model.y;
-        const float offsetZ = body.z - model.z;
+        // The body stands on the drawn ground; the easing below hides the lift's changes.
+        const float bodyZ = body.z + groundLift(std::nullopt, body.x, body.y, body.z);
+        const float offsetZ = bodyZ - model.z;
         const bool snapped = created
             || offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ > SnapDistance * SnapDistance;
         if (snapped)
         {
             model.x = body.x;
             model.y = body.y;
-            model.z = body.z;
+            model.z = bodyZ;
             model.yaw = body.yawRadians;
             model.speed = 0.0f;
         }
@@ -3168,6 +3331,24 @@ void WorldFxSystem::setActorModelVisibility(const std::function<bool(size_t acto
     }
 }
 
+void WorldFxSystem::finishActorPoses(const IGameplayWorldRuntime &world,
+    const std::function<bool(Engine::ModelInstanceHandle)> &visibleModel)
+{
+    std::vector<size_t> revealed;
+    for (auto &[index, model] : m_actorModels)
+    {
+        model.outsideView = !m_models.isVisible(model.handle) || (visibleModel && !visibleModel(model.handle));
+        if (!model.outsideView && model.deferredSeconds > 0.0f)
+        {
+            revealed.push_back(index);
+        }
+    }
+    if (!revealed.empty())
+    {
+        syncActorModelRange(world, 0.0f, std::nullopt, 0.0f, revealed);
+    }
+}
+
 void WorldFxSystem::releaseInspectPortrait(ActorPortraitKind kind)
 {
     std::optional<InspectPortraitState> &portrait = m_portraits[size_t(kind)];
@@ -3215,6 +3396,7 @@ const WorldFxSystem::InspectPortrait *WorldFxSystem::syncInspectPortrait(const I
         const Engine::ModelInstanceHandle handle = m_models.create(binding.asset, transform);
         m_models.setVisible(handle, false);
         m_models.setMaterialVariant(handle, binding.materialVariant);
+        m_models.setInfected(handle, binding.infected);
         m_models.setAttachments(handle, binding.attachments);
         portrait.portrait.handle = handle;
         portrait.actorIndex = actorIndex;
@@ -3452,20 +3634,22 @@ void WorldFxSystem::syncActorModelFx(const IGameplayWorldRuntime &world, float d
     };
     std::array<Candidate, 8> candidates = {};
     size_t count = 0;
+    const float partyX = world.partyX();
+    const float partyY = world.partyY();
     for (auto &[index, model] : m_actorModels)
     {
         if (model.pSocketEffects != nullptr)
         {
             // A cinematic's actor may stand far from the party, under its camera.
-            const float dx = model.previousX - world.partyX();
-            const float dy = model.previousY - world.partyY();
+            const float dx = model.previousX - partyX;
+            const float dy = model.previousY - partyY;
             syncActorSocketEffects(model, deltaSeconds, m_models.isVisible(model.handle)
                 && (model.scripted || dx * dx + dy * dy < 4096.0f * 4096.0f));
         }
         if (model.pBinding != nullptr && !model.pBinding->ambientEffect.empty())
         {
-            const float dx = model.previousX - world.partyX();
-            const float dy = model.previousY - world.partyY();
+            const float dx = model.previousX - partyX;
+            const float dy = model.previousY - partyY;
             const bool emitting = !model.dying && model.previousState != uint8_t(ActorAiAnimationState::Dead)
                 && m_models.isVisible(model.handle) && dx * dx + dy * dy < 4096.0f * 4096.0f;
             const EffectSpawnParams params = {.position = model.transform.translation,
@@ -3505,17 +3689,23 @@ void WorldFxSystem::syncActorModelFx(const IGameplayWorldRuntime &world, float d
     {
         model.fxCooldown = std::max(0.0f, model.fxCooldown - deltaSeconds);
         model.chargeOriginAge += deltaSeconds;
-        const float dx = model.previousX - world.partyX();
-        const float dy = model.previousY - world.partyY();
+        if (model.dying || model.previousState == uint8_t(ActorAiAnimationState::Dead)
+            || model.pBinding == nullptr
+            || (model.pBinding->eyeColorAbgr == 0 && model.chargeRole == ActorCharge::None && !model.pendingRelease))
+        {
+            model.pendingRelease = false;
+            model.hasChargeOrigin = false;
+            continue;
+        }
+        const float dx = model.previousX - partyX;
+        const float dy = model.previousY - partyY;
         const float distanceSquared = dx * dx + dy * dy;
         // ponytail: eight nearby attachments use a camera cone; reuse render visibility if hidden-room FX costs grow.
         // A cinematic's actor charges under the cutscene's camera, which may look elsewhere than the party.
         const bool near = (distanceSquared < 2048.0f * 2048.0f
             && dx * forwardX + dy * forwardY > 0.4f * std::sqrt(distanceSquared) - 160.0f)
             || (model.scripted && distanceSquared < 4096.0f * 4096.0f);
-        if (!near || model.dying || model.previousState == uint8_t(ActorAiAnimationState::Dead)
-            || model.pBinding == nullptr
-            || (model.pBinding->eyeColorAbgr == 0 && model.chargeRole == ActorCharge::None && !model.pendingRelease))
+        if (!near)
         {
             model.pendingRelease = false;
             model.hasChargeOrigin = false;
@@ -3766,6 +3956,8 @@ std::optional<std::array<float, 3>> WorldFxSystem::actorLaunchPoint(size_t actor
             point[axis] += (*socketPoint)[axis] / float(sockets.size());
         }
     }
+    // The missile leaves from the actor's own height, not the drawn body's: the ground lift is draw-only.
+    point[2] -= iterator->second.groundLift;
     // A held staff head or bow sits within a few body radii of the actor, between its feet and above its head.
     if (!std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])
         || std::hypot(point[0] - x, point[1] - y) > std::max(128.0f, 3.0f * radius)
@@ -3862,6 +4054,7 @@ void WorldFxSystem::bindNamedEffectAudio(GameAudioSystem *pAudioSystem)
     {
         return;
     }
+    stopWhirlwindLoop();
     for (const auto &[key, instanceId] : m_namedSoundInstances)
     {
         if (m_pNamedEffectAudioSystem != nullptr)
@@ -4014,6 +4207,20 @@ bool WorldFxSystem::loadNamedEffectLibrary(
     {
         return false;
     }
+    // Each mounted world's own missiles (worlds/<id>/effects/projectiles.yml, Kore E-5), after the engine's.
+    std::vector<WorldManifest> worlds;
+    std::string worldsError;
+    if (loadMountedWorldManifests(assetFileSystem, worlds, worldsError))
+    {
+        for (const WorldManifest &world : worlds)
+        {
+            if (!loadWorldProjectileObjectBindings(assetFileSystem, "worlds/" + world.id + "/effects/projectiles.yml",
+                    library, projectileBindings, error))
+            {
+                return false;
+            }
+        }
+    }
     for (const auto &[descriptor, binding] : m_actorModelBindings)
     {
         if (!binding.ambientEffect.empty() && library.find(binding.ambientEffect) == nullptr)
@@ -4024,9 +4231,11 @@ bool WorldFxSystem::loadNamedEffectLibrary(
     }
     m_namedEffects.clear();
     m_projectileFlightEffects.clear();
+    m_trapSettledEffects.clear();
     m_spellVisualFlights.clear();
     m_partyAuraEffects.clear();
     m_attachedImpactEffects.clear();
+    m_actorHoldEffects.clear();
     m_spellAuraEffectBindings = std::move(auraBindings);
     m_namedEffectLibrary = std::move(library);
     m_namedEffectResources = std::move(resources);
@@ -4460,14 +4669,14 @@ bool WorldFxSystem::projectileShowsNativeSprite(const GameplayProjectilePresenta
         return false;
     }
     const bool classic = projectile.visualMode != GameplayProjectileVisualMode::FxOnly;
-    const ProjectileEffectBinding *pBinding = projectileEffectBinding(
-        FxRecipes::classifyProjectileRecipe(
-            projectile.spellId,
-            projectile.objectName,
-            projectile.objectSpriteName,
-            projectile.objectFlags),
-        projectile.sourceMonsterId,
-        projectile.objectName);
+    const FxRecipes::ProjectileRecipe recipe = FxRecipes::classifyProjectileRecipe(
+        projectile.spellId, projectile.objectName, projectile.objectSpriteName, projectile.objectFlags);
+    if (FxRecipes::projectileFxRecipe(recipe).trailPrimitive == FxRecipes::ProjectileFxPrimitive::SpellMesh)
+    {
+        return false;
+    }
+    const ProjectileEffectBinding *pBinding =
+        projectileEffectBinding(recipe, projectile.sourceMonsterId, projectile.objectName);
     return pBinding != nullptr && pBinding->nativeSprite ? *pBinding->nativeSprite : classic;
 }
 
@@ -4603,6 +4812,11 @@ void WorldFxSystem::stopProjectileFlightEffects()
         m_namedEffects.stop(effect.handle, EffectStopMode::Drain);
     }
     m_projectileFlightEffects.clear();
+    for (const auto &[trapId, effect] : m_trapSettledEffects)
+    {
+        m_namedEffects.stop(effect.handle, EffectStopMode::Immediate);
+    }
+    m_trapSettledEffects.clear();
 }
 
 void WorldFxSystem::beginFrame()
@@ -4634,6 +4848,74 @@ void WorldFxSystem::updateParticles(float deltaSeconds, bool paused)
         m_particleSystem.update(ParticleUpdateStepSeconds);
         m_particleUpdateAccumulatorSeconds -= ParticleUpdateStepSeconds;
     }
+}
+
+void WorldFxSystem::noteWhirlwindSpin(float x, float y, float z, float holdSeconds)
+{
+    if (m_pNamedEffectAudioSystem == nullptr)
+    {
+        return;
+    }
+
+    const ClassAbilityDefinition *pWhirlwind = classAbility(spellIdValue(SpellId::FuryWhirlwind));
+    const GameAudioSystem::WorldPosition position = {x, y, z + 96.0f};
+    m_whirlwindLoopSecondsLeft =
+        holdSeconds > 0.0f ? holdSeconds : pWhirlwind != nullptr ? pWhirlwind->normal.spinInterval : 0.5f;
+    m_whirlwindLoopFadeLeft = 0.0f;
+
+    if (m_whirlwindLoopInstance != 0)
+    {
+        m_pNamedEffectAudioSystem->setSoundInstanceVolume(
+            m_whirlwindLoopInstance, GameAudioSystem::PlaybackGroup::World, 1.0f);
+        m_pNamedEffectAudioSystem->setSoundInstancePosition(m_whirlwindLoopInstance, position);
+        return;
+    }
+
+    m_whirlwindLoopInstance = m_pNamedEffectAudioSystem->playSoundInstance(
+        ClassAbilityLooks::WhirlwindLoopSoundId, GameAudioSystem::PlaybackGroup::World, position, true);
+}
+
+void WorldFxSystem::updateWhirlwindLoop(float deltaSeconds)
+{
+    if (m_whirlwindLoopInstance == 0 || m_pNamedEffectAudioSystem == nullptr)
+    {
+        return;
+    }
+
+    if (m_whirlwindLoopSecondsLeft > 0.0f)
+    {
+        m_whirlwindLoopSecondsLeft -= deltaSeconds;
+
+        if (m_whirlwindLoopSecondsLeft <= 0.0f)
+        {
+            m_whirlwindLoopFadeLeft = ClassAbilityLooks::WhirlwindLoopFadeSeconds;
+        }
+
+        return;
+    }
+
+    m_whirlwindLoopFadeLeft -= deltaSeconds;
+
+    if (m_whirlwindLoopFadeLeft <= 0.0f)
+    {
+        stopWhirlwindLoop();
+        return;
+    }
+
+    m_pNamedEffectAudioSystem->setSoundInstanceVolume(m_whirlwindLoopInstance, GameAudioSystem::PlaybackGroup::World,
+        m_whirlwindLoopFadeLeft / ClassAbilityLooks::WhirlwindLoopFadeSeconds);
+}
+
+void WorldFxSystem::stopWhirlwindLoop()
+{
+    if (m_whirlwindLoopInstance != 0 && m_pNamedEffectAudioSystem != nullptr)
+    {
+        m_pNamedEffectAudioSystem->stopSoundInstance(m_whirlwindLoopInstance);
+    }
+
+    m_whirlwindLoopInstance = 0;
+    m_whirlwindLoopSecondsLeft = 0.0f;
+    m_whirlwindLoopFadeLeft = 0.0f;
 }
 
 void WorldFxSystem::processNamedEffectAudio()
@@ -4767,6 +5049,7 @@ const Engine::ModelInstanceSystem &WorldFxSystem::models() const
 
 void WorldFxSystem::syncProjectileFx(GameSession &session, float deltaSeconds, bool refreshSpatialFx)
 {
+    m_spellGeometry.advance(deltaSeconds);
     m_pProjectileMonsterTable = &session.data().monsterTable();
     m_pMonsterProjectileTable = &session.data().monsterProjectileTable();
     m_pProjectileObjectTable = &session.data().objectTable();
@@ -4779,6 +5062,7 @@ void WorldFxSystem::syncProjectileFx(GameSession &session, float deltaSeconds, b
     updateProjectileTrailCooldowns(deltaSeconds);
     updatePersistentImpactLights(deltaSeconds);
     syncProjectileTrails(session, refreshSpatialFx);
+    syncTrapSettledEffects(session);
     syncProjectileImpacts(session);
     updateSpellVisualFlights(session, deltaSeconds);
     updatePartyAuraEffects(session);
@@ -4786,10 +5070,55 @@ void WorldFxSystem::syncProjectileFx(GameSession &session, float deltaSeconds, b
     cleanupSeenProjectileImpactIds(session);
 }
 
+void WorldFxSystem::spawnSpellGeometry(const ReplicaWorldLook &look, const IGameplayWorldRuntime &world)
+{
+    const bx::Vec3 point = {look.x, look.y, look.z};
+    if (look.kind == ReplicaWorldLook::Kind::FingerOfDeath)
+    {
+        m_spellGeometry.fingerOfDeath({look.origin[0], look.origin[1], look.origin[2]}, point, look.outcome);
+    }
+    else if (isSpellId(look.spellId, SpellId::MoonRay))
+    {
+        const float lift = groundLift(std::nullopt, point.x, point.y, point.z);
+        m_spellGeometry.moonRay({point.x, point.y, point.z + lift}, look.height * 100.0f);
+    }
+    else if (isSpellId(look.spellId, SpellId::RingOfFire))
+    {
+        m_spellGeometry.ringOfFire(point, look.height * 100.0f,
+            [&](float x, float y) -> std::optional<float>
+            {
+                const std::optional<float> floor = world.eventFloorHeight(x, y, point.z);
+                if (floor && world.hasClearLineBetween({point.x, point.y, point.z + 32.0f}, {x, y, *floor + 32.0f}))
+                {
+                    return *floor + groundLift(std::nullopt, x, y, *floor);
+                }
+                return std::nullopt;
+            });
+    }
+}
+
 void WorldFxSystem::triggerPartySpellFx(const PartySpellCastResult &result)
 {
     if (!result.succeeded() || !result.hasSourcePoint)
     {
+        return;
+    }
+
+    // A class ability (the Fury and Runes pages) plays its own cast in front of the party: its party_buff, or its heal
+    // (Second Wind), never another spell's default; Thunderclap has neither, its look is its cone
+    // (spawnSpellImpactEffect).
+    if (isClassAbilitySpell(result.spellId))
+    {
+        const std::string &healId = m_spellAuraEffectBindings.findOwn(SpellAuraKind::Heal, result.spellId);
+        const std::string &effectId =
+            !healId.empty() ? healId : m_spellAuraEffectBindings.findOwn(SpellAuraKind::PartyBuff, result.spellId);
+        if (!effectId.empty())
+        {
+            PartyAuraEffect aura;
+            aura.effectId = effectId;
+            aura.seed = result.spellId * 2654435761u ^ static_cast<uint32_t>(m_partyAuraEffects.size() + 1);
+            m_partyAuraEffects.push_back(std::move(aura));
+        }
         return;
     }
 
@@ -4875,7 +5204,11 @@ void WorldFxSystem::spawnActorDebuffFx(
     float frontDirectionY,
     size_t actorIndex)
 {
-    if (spawnActorAuraEffect(SpellAuraKind::CreatureDebuff, spellId, seed, x, y, z, actorHeight, actorIndex))
+    // A spell whose hold is shown while it lasts (setActorHoldFx) has only its own onset look besides it (Arcane
+    // Mark's brand), never the default one.
+    const bool held = !m_spellAuraEffectBindings.find(SpellAuraKind::CreatureHold, spellId).empty();
+    if ((held && m_spellAuraEffectBindings.findOwn(SpellAuraKind::CreatureDebuff, spellId).empty())
+        || spawnActorAuraEffect(SpellAuraKind::CreatureDebuff, spellId, seed, x, y, z, actorHeight, actorIndex))
     {
         return;
     }
@@ -4931,8 +5264,22 @@ void WorldFxSystem::spawnPartyActorDebuffFx(
     m_spellVisualFlights.push_back(std::move(flight));
 }
 
-bool WorldFxSystem::spawnSpellImpactEffect(uint32_t spellId, float x, float y, float z, uint32_t seed)
+bool WorldFxSystem::spawnSpellImpactEffect(
+    uint32_t spellId,
+    float x,
+    float y,
+    float z,
+    uint32_t seed,
+    float yawRadians,
+    float scale,
+    float soundSeconds)
 {
+    // A Whirlwind spin's swirl keeps the spin's sound looping (here, so each co-op player hears the others' spins).
+    if (spellIdFromValue(spellId) == SpellId::FuryWhirlwind)
+    {
+        noteWhirlwindSpin(x, y, z, soundSeconds);
+    }
+
     const ProjectileEffectBinding *pBinding = projectileEffectBinding(
         FxRecipes::classifyProjectileRecipe(static_cast<int>(spellId), "", "", 0),
         0);
@@ -4942,8 +5289,41 @@ bool WorldFxSystem::spawnSpellImpactEffect(uint32_t spellId, float x, float y, f
     }
     EffectSpawnParams params;
     params.position = {x, y, z};
+    params.rotation = {0.0f, 0.0f, std::sin(yawRadians * 0.5f), std::cos(yawRadians * 0.5f)};
+    params.scale = scale > 0.0f ? scale : 1.0f;
     params.seed = seed;
     return m_namedEffects.contains(m_namedEffects.spawn(pBinding->impact, params));
+}
+
+bool WorldFxSystem::spawnSpellJumpFx(
+    uint32_t spellId,
+    const std::array<float, 3> &origin,
+    size_t targetActorIndex,
+    const std::array<float, 3> &target,
+    uint32_t seed)
+{
+    const ProjectileEffectBinding *pBinding = projectileEffectBinding(
+        FxRecipes::classifyProjectileRecipe(static_cast<int>(spellId), "", "", 0),
+        0);
+    if (pBinding == nullptr || pBinding->flight.empty())
+    {
+        return false;
+    }
+
+    SpellVisualFlight flight;
+    flight.flightEffect = pBinding->flight;
+    flight.origin = origin;
+    flight.target = target;
+    flight.targetActorIndex = targetActorIndex;
+    flight.speed = SpellJumpSpeed;
+    flight.minSeconds = SpellJumpMinSeconds;
+    flight.maxSeconds = SpellJumpMaxSeconds;
+    flight.bow = SpellJumpBow;
+    flight.impactEffect = pBinding->impact;
+    flight.impactFollowsTarget = pBinding->impactFollowsTarget;
+    flight.seed = seed;
+    m_spellVisualFlights.push_back(std::move(flight));
+    return true;
 }
 
 void WorldFxSystem::spawnActorBuffFx(
@@ -4971,6 +5351,32 @@ void WorldFxSystem::spawnActorBuffFx(
         actorHeight,
         frontDirectionX,
         frontDirectionY);
+}
+
+bool WorldFxSystem::spawnPetSummonFx(
+    uint32_t summonSpellId,
+    bool appearing,
+    uint32_t seed,
+    float x,
+    float y,
+    float z,
+    float actorHeight)
+{
+    return spawnActorAuraEffect(appearing ? SpellAuraKind::CreatureSummon : SpellAuraKind::CreatureDismiss,
+        summonSpellId, seed, x, y, z, actorHeight, static_cast<size_t>(-1));
+}
+
+bool WorldFxSystem::spawnActorTalentFx(
+    const std::string &talentId,
+    uint32_t seed,
+    float x,
+    float y,
+    float z,
+    float actorHeight,
+    size_t actorIndex)
+{
+    return spawnActorAuraById(m_spellAuraEffectBindings.findTalent(SpellAuraKind::CreatureBuff, talentId), seed, x,
+        y, z, actorHeight, actorIndex);
 }
 
 void WorldFxSystem::clearSpatialFx()
@@ -5248,7 +5654,11 @@ void WorldFxSystem::syncProjectileTrails(GameSession &session, bool refreshSpati
             projectileCenterZ - projectile.z,
             {projectile.velocityX, projectile.velocityY, projectile.velocityZ});
 
-        if (!flightEffect && projectileRecipeEmitsTrailParticles(projectile.spellId, recipe))
+        if (FxRecipes::projectileFxRecipe(recipe).trailPrimitive == FxRecipes::ProjectileFxPrimitive::SpellMesh)
+        {
+            m_spellGeometry.flight(projectile, recipe, projectileCenterZ);
+        }
+        else if (!flightEffect && projectileRecipeEmitsTrailParticles(projectile.spellId, recipe))
         {
             const float velocityLength = std::sqrt(
                 projectile.velocityX * projectile.velocityX
@@ -5420,13 +5830,75 @@ void WorldFxSystem::syncProjectileTrails(GameSession &session, bool refreshSpati
                     it->second.rotation,
                     1.0f);
             }
-            m_namedEffects.stop(it->second.handle, EffectStopMode::Drain);
+            // A settled effect (a mine, a rune) goes at once: its impact takes its place, and its long-lived pieces
+            // (a rune's turning circle) would linger through a drain.
+            m_namedEffects.stop(
+                it->second.handle, it->second.settled ? EffectStopMode::Immediate : EffectStopMode::Drain);
             it = m_projectileFlightEffects.erase(it);
         }
         else
         {
             ++it;
         }
+    }
+}
+
+// The world's armed traps are not projectiles: each lies as its binding's settled effect (a Warding Rune's turning
+// circle, a Fire Spike's mine) from the moment it is set until it goes off or expires. The effect then goes at once,
+// as a settled projectile's does: the trap's impact takes its place.
+void WorldFxSystem::syncTrapSettledEffects(GameSession &session)
+{
+    std::vector<GameplayProjectilePresentationState> traps;
+    if (const IGameplayWorldRuntime *pWorld = session.activeWorldRuntime())
+    {
+        pWorld->collectFireSpikeTrapPresentationStates(traps);
+    }
+    const ObjectTable &objectTable = session.data().objectTable();
+    std::unordered_set<uint32_t> activeTrapIds;
+    activeTrapIds.reserve(traps.size());
+    for (const GameplayProjectilePresentationState &trap : traps)
+    {
+        const ObjectEntry *pObjectEntry = objectTable.get(trap.objectDescriptionId);
+        if (pObjectEntry == nullptr)
+        {
+            continue;
+        }
+        const FxRecipes::ProjectileRecipe recipe = FxRecipes::classifyProjectileRecipe(
+            trap.spellId, trap.objectName, trap.objectSpriteName, pObjectEntry->flags);
+        const ProjectileEffectBinding *pBinding =
+            projectileEffectBinding(recipe, trap.sourceMonsterId, trap.objectName);
+        if (pBinding == nullptr || pBinding->settled.empty())
+        {
+            continue;
+        }
+        activeTrapIds.insert(trap.projectileId);
+        const float anchorOffsetZ = FxRecipes::projectileRecipeAnchorOffset(recipe, trap.radius, trap.height);
+        const std::array<float, 3> position = {trap.x, trap.y, trap.z + anchorOffsetZ};
+        const std::array<float, 4> upright = {0.0f, 0.0f, 0.0f, 1.0f};
+        const std::unordered_map<uint32_t, ProjectileFlightEffect>::iterator found =
+            m_trapSettledEffects.find(trap.projectileId);
+        if (found != m_trapSettledEffects.end() && m_namedEffects.contains(found->second.handle))
+        {
+            m_namedEffects.setTransform(found->second.handle, position, upright, 1.0f);
+            continue;
+        }
+        EffectSpawnParams params;
+        params.position = position;
+        params.rotation = upright;
+        params.seed = trap.projectileId * 2654435761u + 23u;
+        m_trapSettledEffects[trap.projectileId] =
+            {m_namedEffects.spawn(pBinding->settled, params), true, anchorOffsetZ, upright};
+    }
+    for (std::unordered_map<uint32_t, ProjectileFlightEffect>::iterator it = m_trapSettledEffects.begin();
+        it != m_trapSettledEffects.end();)
+    {
+        if (activeTrapIds.find(it->first) != activeTrapIds.end())
+        {
+            ++it;
+            continue;
+        }
+        m_namedEffects.stop(it->second.handle, EffectStopMode::Immediate);
+        it = m_trapSettledEffects.erase(it);
     }
 }
 
@@ -5464,6 +5936,15 @@ void WorldFxSystem::syncProjectileImpacts(GameSession &session)
         }
 
         const bool isNewImpact = m_seenImpactIds.insert(impact.effectId).second;
+        if (pImpactEffect == nullptr
+            && FxRecipes::projectileFxRecipe(recipe).impactPrimitive == FxRecipes::ProjectileFxPrimitive::SpellMesh)
+        {
+            if (isNewImpact)
+            {
+                m_spellGeometry.impact(impact, recipe);
+            }
+            continue;
+        }
 
         // Where the impact effect plays: on the party, in front of its eyes (PartyHitReach). Its loose particles
         // spray from where it struck, mostly out of view.
@@ -5492,7 +5973,7 @@ void WorldFxSystem::syncProjectileImpacts(GameSession &session)
                     pEffectRebind != nullptr || (pBinding != nullptr && pBinding->impactFollowsTarget);
                 if (followsTarget && impact.targetActorIndex != static_cast<size_t>(-1))
                 {
-                    targetPosition = actorCenterPosition(session, impact.targetActorIndex);
+                    targetPosition = actorCenterPosition(session, *this, impact.targetActorIndex);
                     if (targetPosition)
                     {
                         params.position = *targetPosition;
@@ -5578,7 +6059,7 @@ void WorldFxSystem::updateAttachedImpactEffects(GameSession &session)
                 }
 
                 const std::optional<std::array<float, 3>> position =
-                    actorCenterPosition(session, attached.actorIndex);
+                    actorCenterPosition(session, *this, attached.actorIndex);
                 if (!position)
                 {
                     return true;
@@ -5615,7 +6096,7 @@ void WorldFxSystem::updateSpellVisualFlights(GameSession &session, float deltaSe
         if (flight.targetActorIndex != NoActor)
         {
             if (const std::optional<std::array<float, 3>> position =
-                    actorCenterPosition(session, flight.targetActorIndex))
+                    actorCenterPosition(session, *this, flight.targetActorIndex))
             {
                 flight.target = *position;
             }
@@ -5709,9 +6190,23 @@ bool WorldFxSystem::spawnActorAuraEffect(
     float y,
     float z,
     float actorHeight,
-    size_t actorIndex)
+    size_t actorIndex,
+    EffectHandle *pHandle)
 {
-    const std::string &effectId = m_spellAuraEffectBindings.find(kind, spellId);
+    return spawnActorAuraById(
+        m_spellAuraEffectBindings.find(kind, spellId), seed, x, y, z, actorHeight, actorIndex, pHandle);
+}
+
+bool WorldFxSystem::spawnActorAuraById(
+    const std::string &effectId,
+    uint32_t seed,
+    float x,
+    float y,
+    float z,
+    float actorHeight,
+    size_t actorIndex,
+    EffectHandle *pHandle)
+{
     if (effectId.empty())
     {
         return false;
@@ -5729,7 +6224,48 @@ bool WorldFxSystem::spawnActorAuraEffect(
     {
         m_attachedImpactEffects.push_back({handle, actorIndex, params.position, params.scale});
     }
+    if (pHandle != nullptr)
+    {
+        *pHandle = handle;
+    }
     return true;
+}
+
+void WorldFxSystem::setActorHoldFx(
+    uint32_t spellId,
+    size_t actorIndex,
+    bool held,
+    float x,
+    float y,
+    float z,
+    float actorHeight)
+{
+    const std::vector<ActorHoldEffect>::iterator playing = std::find_if(
+        m_actorHoldEffects.begin(),
+        m_actorHoldEffects.end(),
+        [spellId, actorIndex](const ActorHoldEffect &hold)
+        {
+            return hold.spellId == spellId && hold.actorIndex == actorIndex;
+        });
+
+    if (playing != m_actorHoldEffects.end())
+    {
+        if (held && m_namedEffects.contains(playing->handle))
+        {
+            return;
+        }
+
+        m_namedEffects.stop(playing->handle, EffectStopMode::Immediate);
+        m_actorHoldEffects.erase(playing);
+    }
+
+    EffectHandle handle;
+    if (held
+        && spawnActorAuraEffect(SpellAuraKind::CreatureHold, spellId, uint32_t(actorIndex) * 2654435761u ^ spellId,
+            x, y, z, actorHeight, actorIndex, &handle))
+    {
+        m_actorHoldEffects.push_back({spellId, actorIndex, handle});
+    }
 }
 
 void WorldFxSystem::updatePartyAuraEffects(GameSession &session)

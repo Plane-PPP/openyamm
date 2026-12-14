@@ -10,6 +10,7 @@ add_library(openyamm_game STATIC
     render/CinematicGrading.cpp
     render/WaterRenderer.cpp
     render/ShieldDomeRenderer.cpp
+    render/SpellAreaMarkerRenderer.cpp
     render/SurfaceReflectionBinding.cpp
     render/WeatherRenderer.cpp
     render/WeatherRoofMap.cpp
@@ -66,6 +67,8 @@ add_library(openyamm_game STATIC
     events/ScriptedEventTimer.cpp
     tables/FaceAnimationTable.cpp
     fx/ParticleRecipes.cpp
+    fx/SpellGeometry.cpp
+    fx/TimeStopScreenEffect.cpp
     fx/ProjectileEffectBindings.cpp
     fx/ProjectileModelBindings.cpp
     tables/ItemModelBindings.cpp
@@ -94,6 +97,7 @@ add_library(openyamm_game STATIC
     gameplay/CorpseLootRuntime.cpp
     gameplay/GameplayLootFilter.cpp
     gameplay/WorldItemSpotter.cpp
+    gameplay/ArcaneWorldEffects.cpp
     gameplay/MonsterDeathExplosion.cpp
     gameplay/ChestRuntime.cpp
     gameplay/BountyHuntRuntime.cpp
@@ -107,6 +111,12 @@ add_library(openyamm_game STATIC
     gameplay/ActorAiTrace.cpp
     gameplay/GameplayActorAiSystem.cpp
     gameplay/ScriptedActorMoves.cpp
+    gameplay/SummonerPetRules.cpp
+    gameplay/SummonerPetRuntime.cpp
+    gameplay/SummoningSpellCasts.cpp
+    gameplay/ClassAbilityCasts.cpp
+    gameplay/ClassAbilityLooks.cpp
+    gameplay/SummonerPetLooks.cpp
     gameplay/Mm9ActorRules.cpp
     gameplay/Mm9DialogueSpeaker.cpp
     gameplay/GameplayActorHitFeedback.cpp
@@ -215,9 +225,12 @@ add_library(openyamm_game STATIC
     maps/DecorationModelSet.cpp
     maps/MapDecorationTextures.cpp
     maps/MapLayoutIdentity.cpp
+    maps/MapStateCarryOver.cpp
     tables/MapStats.cpp
     gameplay/MasteryTeacherDialog.cpp
     gameplay/TrainerDirectory.cpp
+    gameplay/HouseDoors.cpp
+    gameplay/QuestHandInMarkers.cpp
     tables/MonsterProjectileTable.cpp
     tables/MonsterTable.cpp
     tables/MonsterShields.cpp
@@ -227,7 +240,11 @@ add_library(openyamm_game STATIC
     tables/WebOfWorldsTable.cpp
     tables/MapEntranceTable.cpp
     tables/PotionEffectTable.cpp
+    rules/BossAffixes.cpp
+    rules/BossRuntime.cpp
     rules/CombatRules.cpp
+    rules/SummoningSpellRules.cpp
+    rules/ArcaneSpellRules.cpp
     rules/CrowdControlDiminishing.cpp
     rules/ExperienceRules.cpp
     rules/GameRules.cpp
@@ -271,6 +288,10 @@ add_library(openyamm_game STATIC
     rules/maw/MawTexts.cpp
     rules/maw/MawTrainerHints.cpp
     rules/RandomStreams.cpp
+    rules/ClassResources.cpp
+    rules/ClassAbilities.cpp
+    rules/ClassWeapons.cpp
+    rules/ClassTraits.cpp
     rules/ClassRules.cpp
     rules/CraftingRules.cpp
     rules/PotionRules.cpp
@@ -315,6 +336,8 @@ add_library(openyamm_game STATIC
     outdoor/WeatherModel.cpp
     outdoor/WeatherPresentation.cpp
     party/Party.cpp
+    party/SpellCooldowns.cpp
+    party/SummonerPets.cpp
     party/CampaignState.cpp
     party/BattleOrders.cpp
     party/CustomPortraits.cpp
@@ -371,6 +394,8 @@ add_library(openyamm_game STATIC
     ui/GameplaySoloTalentsPage.cpp
     ui/GameplayRunCardPicker.cpp
     ui/RunCardPresentation.cpp
+    ui/GameplayMenuRing.cpp
+    ui/GameplayPetHud.cpp
     ui/GameplaySoloBarSelector.cpp
     ui/GameplayCombatLogPanel.cpp
     ui/CalendarText.cpp
@@ -387,9 +412,13 @@ add_library(openyamm_game STATIC
     ui/GameplayAlchemyBenchRenderer.cpp
     ui/GameplayAlchemyBenchView.cpp
     ui/GameplayLootSummaryRenderer.cpp
+    ui/GameplayModalOverlays.cpp
     ui/GameplayFormationBuilder.cpp
     ui/GameplayWebOfWorlds.cpp
     ui/GameplayBattleOrders.cpp
+    ui/ClassInfoPanel.cpp
+    ui/GameplayClassInfoView.cpp
+    ui/GameplayClassInfoHeader.cpp
     ui/GameplayCraftingBenchRenderer.cpp
     ui/GameplayCraftingBenchView.cpp
     ui/GameplayJournalAuras.cpp

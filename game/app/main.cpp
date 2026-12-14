@@ -1,6 +1,7 @@
 #include "engine/ApplicationConfig.h"
 #include "engine/AssetFileSystem.h"
 #include "engine/AssetScaleTier.h"
+#include "engine/CrashHandler.h"
 #include "engine/LogFile.h"
 #include "engine/UserDataPaths.h"
 #include "engine/update/AppInstallation.h"
@@ -13,6 +14,7 @@
 #include "game/app/GameUpdater.h"
 #include "game/app/ProfilingControl.h"
 #include "game/app/OpenYammMain.h"
+#include "game/content/RulesetOptions.h"
 #include "game/indoor/IndoorBakeSceneExport.h"
 #include "game/outdoor/HeadlessOutdoorDiagnostics.h"
 #include "game/scenario/ScenarioHeadlessCommand.h"
@@ -67,6 +69,8 @@ void printUsage(std::ostream &stream, const char *pProgram)
            << "  --asset-root <directory>         Content root\n"
            << "  --extra-mount <directory>        Development: read this folder's engine/ and worlds/<id>/ map files\n"
            << "                                   in front of a development content root (repeatable)\n"
+           << "  --mount-world <world-id>         Development: mount a world whose world.yml says\n"
+           << "                                   `mount: on_request` (repeatable)\n"
            << "  --asset-scale <1|2|4|x1|x2|x4>   Asset scale tier\n"
            << "  --user-data <directory>          Folder of settings.ini, saves and the log\n"
            << "  --load-unique-actor <index>      Load only this actor of the map\n"
@@ -82,7 +86,7 @@ void printUsage(std::ostream &stream, const char *pProgram)
            << "  --headless-open-actor <map> <actor-index>\n"
            << "  --headless-run-dialog-sequence <map> <event-id> <action-index>...\n"
            << "  --headless-run-regression-suite <suite>\n"
-           << "  --headless-validate-actor-models [--all-worlds]\n"
+           << "  --headless-validate-actor-models [--all-worlds] [--scenario original|rise_of_baa]\n"
            << "  --headless-profile-map-load-full <map>\n"
            << "  --headless-dump-outdoor-navigation <map>\n"
            << "  --headless-check-indoor-reachability <map.blv> <pairs.yml> <output.yml>\n"
@@ -184,6 +188,21 @@ bool parseCommonArguments(
             std::error_code absoluteError;
             config.installedContent.extraMountRoots.push_back(
                 std::filesystem::absolute(argv[argumentIndex + 1], absoluteError));
+            ++argumentIndex;
+            continue;
+        }
+
+        if (argument == "--mount-world")
+        {
+            if (argumentIndex + 1 >= argc)
+            {
+                std::cerr << "Usage: --mount-world <world-id>\n";
+                return false;
+            }
+
+            // A world whose world.yml says `mount: on_request` (one being built, as Kore) mounts only when named here
+            // or started with --world. Several may be given.
+            config.installedContent.requestedWorlds.push_back(argv[argumentIndex + 1]);
             ++argumentIndex;
             continue;
         }
@@ -420,6 +439,46 @@ std::string updateChannelUrl()
     return savedSettings().updateUrl;
 }
 
+// Lists the player's settings.ini in the log, so a reported problem comes with the settings it may depend on: the keys
+// the file keeps (the player's choices and keys this version does not know), as a save writes them. Players post their
+// logs in public, so the co-op addresses and password are hidden.
+void logSettingsFile()
+{
+    std::error_code existsError;
+
+    if (!std::filesystem::exists("settings.ini", existsError))
+    {
+        std::cout << "Settings: no settings.ini, every setting at its default\n";
+        return;
+    }
+
+    std::string error;
+    const std::optional<OpenYAMM::Game::GameSettings> settings =
+        OpenYAMM::Game::loadGameSettings("settings.ini", error);
+
+    if (!settings)
+    {
+        std::cout << "Settings: settings.ini could not be read: " << error << '\n';
+        return;
+    }
+
+    std::cout << "Settings (settings.ini; the rest are at their defaults):\n";
+    std::string section;
+
+    for (const OpenYAMM::Game::SettingsEntry &entry : OpenYAMM::Game::settingsEntriesToSave(*settings))
+    {
+        if (entry.section != section)
+        {
+            std::cout << "  [" << entry.section << "]\n";
+            section = entry.section;
+        }
+
+        const bool hidden = entry.section == "coop" && !entry.value.empty()
+            && (entry.key == "lobby_address" || entry.key == "host_address" || entry.key == "host_password");
+        std::cout << "  " << entry.key << '=' << (hidden ? "(hidden)" : entry.value) << '\n';
+    }
+}
+
 int runGame(int argc, char **argv, OpenYAMM::Engine::LogFile &logFile)
 {
     setGameplayProfilingEnabled(false);
@@ -483,10 +542,11 @@ int runGame(int argc, char **argv, OpenYAMM::Engine::LogFile &logFile)
         return 2;
     }
 
-#if !defined(__ANDROID__)
-    // Mounted only over a release's packs (packaging/MODDING.md).
+    // Mounted only over a release's packs (packaging/MODDING.md); on Android in the app's external folder
+    // (Android/data/org.openyamm.android/files/mods), beside its saves and log.
     std::error_code currentPathError;
     config.installedContent.modsRoot = std::filesystem::current_path(currentPathError) / "mods";
+#if !defined(__ANDROID__)
     // The player's own language packs (devdocs/LOCALIZATION.md), on every asset root.
     config.installedContent.userLanguagesRoot = std::filesystem::current_path(currentPathError) / "languages";
 #endif
@@ -501,6 +561,16 @@ int runGame(int argc, char **argv, OpenYAMM::Engine::LogFile &logFile)
     else if (!logFile.open(LogFileName))
     {
         std::cerr << "Failed to create the log file " << LogFileName << '\n';
+    }
+    else
+    {
+        // Windows: a crash adds its exception, module and call stack to the log and writes a minidump beside it.
+        OpenYAMM::Engine::installCrashHandler(LogFileName);
+    }
+
+    if (!headlessCommand)
+    {
+        logSettingsFile();
     }
 
     applySettingsConfigOverridesIfConfigured(
@@ -623,11 +693,35 @@ int runGame(int argc, char **argv, OpenYAMM::Engine::LogFile &logFile)
         return diagnostics.runRegressionSuite(argv[0], arguments[1]);
     }
 
-    if ((arguments.size() == 1 || (arguments.size() == 2 && arguments[1] == "--all-worlds"))
-        && arguments[0] == "--headless-validate-actor-models")
+    if (!arguments.empty() && arguments[0] == "--headless-validate-actor-models")
     {
+        bool allWorlds = false;
+        std::optional<OpenYAMM::Game::AdventureScenario> scenario;
+        for (size_t index = 1; index < arguments.size(); ++index)
+        {
+            if (arguments[index] == "--all-worlds" && !allWorlds)
+            {
+                allWorlds = true;
+            }
+            else if (arguments[index] == "--scenario" && !scenario && index + 1 < arguments.size())
+            {
+                scenario = OpenYAMM::Game::parseAdventureScenario(arguments[++index]);
+                if (!scenario)
+                {
+                    std::cerr << "Unknown adventure scenario: " << arguments[index] << '\n';
+                    return 1;
+                }
+            }
+            else
+            {
+                printUsage(std::cerr, argv[0]);
+                return 1;
+            }
+        }
+
         OpenYAMM::Game::HeadlessGameplayDiagnostics diagnostics(config);
-        return diagnostics.runValidateActorModels(argv[0], arguments.size() == 2);
+        return diagnostics.runValidateActorModels(
+            argv[0], allWorlds, scenario.value_or(OpenYAMM::Game::AdventureScenario::Original));
     }
 
     if (arguments.size() == 2 && arguments[0] == "--headless-profile-map-load-full")

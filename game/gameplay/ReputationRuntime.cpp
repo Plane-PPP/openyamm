@@ -36,16 +36,16 @@ bool professionHurtsReputation(uint32_t professionId)
     }
 }
 
-bool isMMergeGuardGroup(uint32_t actorGroup)
-{
-    return actorGroup == MMergeGuardGroup38 || actorGroup == MMergeGuardGroup55;
-}
-
 bool isCivilianAggressionActor(uint32_t actorGroup, const MonsterTable::MonsterStatsEntry *pStats)
 {
     return isMMergeGuardGroup(actorGroup)
         || (pStats != nullptr && pStats->hasKind(MonsterKind::Peasant));
 }
+}
+
+bool isMMergeGuardGroup(uint32_t actorGroup)
+{
+    return actorGroup == MMergeGuardGroup38 || actorGroup == MMergeGuardGroup55;
 }
 
 int clampReputation(int value)
@@ -99,7 +99,10 @@ void applyReputationGuardHostility(IGameplayWorldRuntime &worldRuntime, int host
 {
     EventRuntimeState *pRuntimeState = worldRuntime.eventRuntimeState();
 
-    if (pRuntimeState == nullptr)
+    // As MMMerge's ChangeGuardsState, only where the continent's reputation affects guards (Enroth): MM7's maps give
+    // group 55 to their own hostile groups (Celeste's guards on the Dark Path), and a first kill made all of them
+    // peaceful (Discord, 2026-12-10).
+    if (pRuntimeState == nullptr || !worldRuntime.reputationTurnsGuards())
     {
         return;
     }
@@ -144,7 +147,7 @@ MonsterKillReputationResult applyMonsterKillReputationPenalty(
         result.reputationDelta += MMergePeasantKillReputationDelta;
     }
 
-    if (actorGroup == MMergeGuardGroup38 || actorGroup == MMergeGuardGroup55)
+    if (isMMergeGuardGroup(actorGroup))
     {
         result.reputationDelta += MMergeGuardKillReputationDelta;
     }

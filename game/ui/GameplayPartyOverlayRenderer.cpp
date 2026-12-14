@@ -1,6 +1,7 @@
 #include "game/ui/InventoryIconGeometry.h"
 #include "game/ui/GameplayPartyOverlayRenderer.h"
 #include "game/ui/GameplayBattleOrders.h"
+#include "game/ui/GameplayClassInfoView.h"
 #include "engine/Localization.h"
 #include "engine/Utf8Text.h"
 #include "game/ui/CalendarText.h"
@@ -30,6 +31,7 @@
 #include "game/items/ItemRuntime.h"
 #include "game/items/PriceCalculator.h"
 #include "game/party/LloydsBeaconRuntime.h"
+#include "game/rules/ClassResources.h"
 #include "game/rules/GameRules.h"
 #include "game/tables/MergedBaseTables.h"
 #include "game/tables/MonsterTable.h"
@@ -38,11 +40,16 @@
 #include "game/ui/GameplayHudCommon.h"
 #include "game/ui/GameplayJournalMapUi.h"
 #include "game/ui/GameplayMapEntrances.h"
+#include "game/ui/GameplayMapProgressBar.h"
+#include "game/render/QuestMarkerGeometry.h"
+#include "game/tables/JournalQuestTable.h"
 #include "game/ui/GameplayJournalAuras.h"
+#include "game/ui/GameplayObsidianPainter.h"
 #include "game/ui/GameplayJournalProgress.h"
 #include "game/ui/GameplayJournalTrainers.h"
 #include "game/ui/GameplayWebOfWorlds.h"
 #include "game/party/SkillData.h"
+#include "game/party/SpellCooldowns.h"
 #include "game/party/WorldSpells.h"
 #include "game/gameplay/GameplayScreenRuntime.h"
 #include "game/ui/SpellbookUiLayout.h"
@@ -674,6 +681,305 @@ void renderRuntimeMapNotes(
     }
 }
 
+// The map's last living counted monsters as red dots with a dark rim, over the notes and under the party's arrow, once
+// few are left (GameplayMapProgressBar::showsRemainingMonsters): a Discord request, to find the last ones a map's
+// completion needs. Only where the rules give a map progress (MAW); the ones the map hides stay unmarked.
+void renderJournalRemainingMonsters(
+    GameplayScreenRuntime &context,
+    const GameplayScreenRuntime::ResolvedHudLayoutElement &mapResolved,
+    const GameplayUiController::JournalScreenState &journalScreen,
+    const GameplayMinimapState *pMinimapState)
+{
+    constexpr uint32_t DotColor = 0xff1c1ce6u;
+    constexpr uint32_t RimColor = 0xff000000u;
+    constexpr float DotLogicalSize = 4.0f;
+    const Party *pParty = context.partyReadOnly();
+    const IGameplayWorldRuntime *pWorld = context.worldRuntime();
+
+    if (pParty == nullptr || pWorld == nullptr)
+    {
+        return;
+    }
+
+    // Both walks run at most once a tenth of a second, as the progress bar's.
+    constexpr uint64_t MaxAgeMilliseconds = 100;
+    const std::vector<GameplayWorldPoint> &marks = context.interactionState().remainingMonsterMarks.get(pWorld,
+        SDL_GetTicks(), MaxAgeMilliseconds,
+        [pParty, pWorld]()
+        {
+            std::vector<GameplayWorldPoint> found;
+            const std::optional<RulesetMapProgress> progress = pParty->rules().monsters.mapProgress(*pWorld);
+            MapKillProgress kills;
+
+            if (!progress || !GameplayMapProgressBar::showsRemainingMonsters(*progress)
+                || !pWorld->mapKillProgress(kills))
+            {
+                return found;
+            }
+
+            for (const size_t actorIndex : kills.remainingActors)
+            {
+                GameplayActorRulesView actor;
+
+                if (pWorld->actorRulesView(actorIndex, actor) && !actor.isDead && !actor.isInvisible)
+                {
+                    found.push_back({actor.preciseX, actor.preciseY, actor.preciseZ});
+                }
+            }
+
+            return found;
+        });
+    std::vector<GameplayJournalMapPoint> points;
+
+    for (const GameplayWorldPoint &mark : marks)
+    {
+        points.push_back(gameplayJournalWorldToScreen(mark.x, mark.y, mapResolved.x, mapResolved.y,
+            mapResolved.width, mapResolved.height, journalScreen, pMinimapState));
+    }
+
+    const std::optional<GameplayScreenRuntime::HudTextureHandle> dotTexture = points.empty()
+        ? std::nullopt
+        : context.gameplayUiRuntime().ensureSolidHudTextureLoaded("__journal_remaining_monster__", DotColor);
+    const std::optional<GameplayScreenRuntime::HudTextureHandle> rimTexture = points.empty()
+        ? std::nullopt
+        : context.gameplayUiRuntime().ensureSolidHudTextureLoaded("__journal_remaining_monster__", RimColor);
+
+    if (!dotTexture || !rimTexture)
+    {
+        return;
+    }
+
+    const float dotSize = std::max(3.0f, std::round(DotLogicalSize * mapResolved.scale));
+    const float rimSize = std::max(1.0f, std::round(mapResolved.scale));
+    std::vector<GameplayHudBatchQuad> quads;
+
+    // Every rim first, so a pack of monsters reads as one red patch inside one rim.
+    for (const bool dots : {false, true})
+    {
+        const float size = dots ? dotSize : dotSize + 2 * rimSize;
+
+        for (const GameplayJournalMapPoint &point : points)
+        {
+            GameplayHudBatchQuad quad = {};
+            quad.textureHandle = dots ? dotTexture->textureHandle : rimTexture->textureHandle;
+            quad.x = std::round(point.x - dotSize * 0.5f) - (dots ? 0 : rimSize);
+            quad.y = std::round(point.y - dotSize * 0.5f) - (dots ? 0 : rimSize);
+            quad.width = size;
+            quad.height = size;
+            quad.clipped = true;
+            quad.scissorX = uint16_t(std::max(0.0f, std::floor(mapResolved.x)));
+            quad.scissorY = uint16_t(std::max(0.0f, std::floor(mapResolved.y)));
+            quad.scissorWidth = uint16_t(std::max(0.0f, std::ceil(mapResolved.width)));
+            quad.scissorHeight = uint16_t(std::max(0.0f, std::ceil(mapResolved.height)));
+            quads.push_back(quad);
+        }
+    }
+
+    context.submitHudQuadBatch(quads);
+}
+
+float resolvedLayoutFontScale(const GameplayScreenRuntime::HudLayoutElement &layout, float scale);
+
+// A journal map quest marker under the pointer: its door and where and how large it is drawn.
+struct JournalQuestMarkerHover
+{
+    const QuestMarkerDoor *pDoor = nullptr;
+    float x = 0.0f;
+    float y = 0.0f;
+    float size = 0.0f;
+};
+
+// The current map's house doors with a quest hand-in (QuestHandInMarkers.h): the tinted ?, over the notes. It is about
+// a house wide at the map's zoom, kept between a smallest readable size and the pins' size. Returns the one under the
+// pointer.
+JournalQuestMarkerHover renderJournalQuestMarkerDoors(
+    GameplayScreenRuntime &context,
+    const GameplayScreenRuntime::ResolvedHudLayoutElement &mapResolved,
+    const GameplayUiController::JournalScreenState &journalScreen,
+    const GameplayMinimapState *pMinimapState)
+{
+    constexpr float MarkerWorldSize = 640.0f;
+    constexpr float SmallestLogicalSize = 6.0f;
+    constexpr float LargestLogicalSize = 14.0f;
+    JournalQuestMarkerHover hover;
+    const std::vector<QuestMarkerDoor> &doors = context.questMarkerDoors();
+    const std::optional<GameplayScreenRuntime::HudTextureHandle> texture = doors.empty()
+        ? std::nullopt
+        : context.gameplayUiRuntime().ensureHudTextureLoaded(QuestMarkerHudTextureName);
+
+    if (!texture)
+    {
+        return hover;
+    }
+
+    const GameplayInputFrame *pInput = context.currentGameplayInputFrame();
+    const bool pointerOnMap = pInput != nullptr
+        && GameplayHudCommon::isPointerInsideResolvedElement(mapResolved, pInput->pointerX, pInput->pointerY);
+    float bestDistanceSquared = std::numeric_limits<float>::max();
+    std::vector<GameplayHudBatchQuad> quads;
+
+    for (const QuestMarkerDoor &marker : doors)
+    {
+        const GameplayJournalMapPoint point = gameplayJournalWorldToScreen(marker.door.x, marker.door.y,
+            mapResolved.x, mapResolved.y, mapResolved.width, mapResolved.height, journalScreen, pMinimapState);
+        const GameplayJournalMapPoint along = gameplayJournalWorldToScreen(marker.door.x + MarkerWorldSize,
+            marker.door.y, mapResolved.x, mapResolved.y, mapResolved.width, mapResolved.height, journalScreen,
+            pMinimapState);
+        const float size = std::clamp(std::hypot(along.x - point.x, along.y - point.y),
+            SmallestLogicalSize * mapResolved.scale, LargestLogicalSize * mapResolved.scale);
+        GameplayHudBatchQuad quad = {};
+        quad.textureHandle = texture->textureHandle;
+        quad.x = std::round(point.x - size * 0.5f);
+        quad.y = std::round(point.y - size * 0.5f);
+        quad.width = size;
+        quad.height = size;
+        quad.clipped = true;
+        quad.scissorX = static_cast<uint16_t>(std::max(0.0f, std::floor(mapResolved.x)));
+        quad.scissorY = static_cast<uint16_t>(std::max(0.0f, std::floor(mapResolved.y)));
+        quad.scissorWidth = static_cast<uint16_t>(std::max(0.0f, std::ceil(mapResolved.width)));
+        quad.scissorHeight = static_cast<uint16_t>(std::max(0.0f, std::ceil(mapResolved.height)));
+        quad.tintAbgr = questMarkerColorAbgr(marker.state, 255);
+        quads.push_back(quad);
+
+        if (pointerOnMap)
+        {
+            const float radius = std::max(size * 0.6f, 6.0f * mapResolved.scale);
+            const float dx = pInput->pointerX - point.x;
+            const float dy = pInput->pointerY - point.y;
+            const float distanceSquared = dx * dx + dy * dy;
+
+            if (distanceSquared <= radius * radius && distanceSquared < bestDistanceSquared)
+            {
+                bestDistanceSquared = distanceSquared;
+                hover = {&marker, point.x, point.y, size};
+            }
+        }
+    }
+
+    context.submitHudQuadBatch(quads);
+    return hover;
+}
+
+// The hovered quest marker's quests, beside it inside the map: the house, then for each quest the resident who takes
+// it, its journal text and whether the party can hand it in now. Drawn after the map's party arrow.
+void renderJournalQuestMarkerPopup(
+    GameplayScreenRuntime &context,
+    const GameplayScreenRuntime::ResolvedHudLayoutElement &mapResolved,
+    const JournalQuestMarkerHover &hover)
+{
+    constexpr uint32_t PopupFillColor = 0xe8101418u;
+    constexpr uint32_t PopupBorderColor = 0xff4f8fb0u;
+    constexpr uint32_t TitleColor = 0xff93c7e4u;
+    constexpr uint32_t NameColor = 0xffc7dce5u;
+    constexpr uint32_t QuestTextColor = 0xffb8c0c4u;
+    const GameplayScreenRuntime::HudLayoutElement *pStyle = context.findHudLayoutElement("JournalMapQuestPopupText");
+    const std::optional<GameplayScreenRuntime::HudFontHandle> font =
+        pStyle != nullptr ? context.findHudFont(pStyle->fontName) : std::nullopt;
+
+    if (hover.pDoor == nullptr || !font)
+    {
+        return;
+    }
+
+    struct PopupLine
+    {
+        std::string text;
+        uint32_t colorAbgr = 0;
+        bool gapBefore = false;
+    };
+
+    const float scale = mapResolved.scale;
+    const float fontScale = resolvedLayoutFontScale(*pStyle, scale);
+    const float lineHeight = static_cast<float>(font->fontHeight) * fontScale;
+    const float padding = 5.0f * scale;
+    const float gap = 3.0f * scale;
+    const float popupWidth = std::min(pStyle->width * scale, mapResolved.width);
+    const float textWidth = (popupWidth - 2.0f * padding) / fontScale;
+    std::vector<PopupLine> lines;
+    const HouseTable *pHouseTable = context.houseTable();
+    const NpcDialogTable *pNpcTable = context.npcDialogTable();
+    const JournalQuestTable *pQuestTable = context.journalQuestTable();
+    const HouseEntry *pHouse = pHouseTable != nullptr ? pHouseTable->get(hover.pDoor->door.houseId) : nullptr;
+
+    if (pHouse != nullptr && !pHouse->name.empty())
+    {
+        lines.push_back({Engine::localize(pHouse->name, "house"), TitleColor, false});
+    }
+
+    for (const QuestMarkerHandIn &handIn : hover.pDoor->handIns)
+    {
+        const NpcEntry *pNpc = pNpcTable != nullptr ? pNpcTable->getNpc(handIn.npcId) : nullptr;
+        const JournalQuestEntry *pQuest = pQuestTable != nullptr ? pQuestTable->find(handIn.qbitId) : nullptr;
+        bool first = !lines.empty();
+
+        if (pNpc != nullptr && !pNpc->name.empty())
+        {
+            lines.push_back({Engine::localize(pNpc->name), NameColor, first});
+            first = false;
+        }
+
+        if (pQuest != nullptr)
+        {
+            for (const std::string &line : context.wrapHudTextToWidth(*font, Engine::localize(pQuest->text), textWidth))
+            {
+                lines.push_back({line, QuestTextColor, first});
+                first = false;
+            }
+        }
+
+        lines.push_back({handIn.state == Mm9QuestMarkerState::Ready ? Engine::tr("Ready to hand in")
+                                                                    : Engine::tr("Not ready to hand in yet"),
+            questMarkerColorAbgr(handIn.state, 255), first});
+    }
+
+    float popupHeight = 2.0f * padding;
+
+    for (const PopupLine &line : lines)
+    {
+        popupHeight += lineHeight + (line.gapBefore ? gap : 0.0f);
+    }
+
+    // Right of the marker, else left of it; inside the map.
+    const float offset = hover.size * 0.6f + 4.0f * scale;
+    float x = hover.x + offset;
+
+    if (x + popupWidth > mapResolved.x + mapResolved.width)
+    {
+        x = hover.x - offset - popupWidth;
+    }
+
+    x = std::round(std::max(mapResolved.x, x));
+    const float y = std::round(std::max(mapResolved.y,
+        std::min(hover.y - popupHeight * 0.5f, mapResolved.y + mapResolved.height - popupHeight)));
+    const auto fill = [&context](float fillX, float fillY, float fillWidth, float fillHeight, uint32_t colorAbgr)
+    {
+        const std::optional<GameplayScreenRuntime::HudTextureHandle> solid =
+            context.gameplayUiRuntime().ensureSolidHudTextureLoaded(
+                "__journal_quest_popup_" + std::to_string(colorAbgr) + "__", colorAbgr);
+
+        if (solid)
+        {
+            context.submitHudTexturedQuad(*solid, fillX, fillY, fillWidth, fillHeight);
+        }
+    };
+    const float border = std::max(1.0f, std::round(scale * 0.75f));
+    fill(x, y, popupWidth, popupHeight, PopupFillColor);
+    fill(x, y, popupWidth, border, PopupBorderColor);
+    fill(x, y + popupHeight - border, popupWidth, border, PopupBorderColor);
+    fill(x, y + border, border, popupHeight - 2.0f * border, PopupBorderColor);
+    fill(x + popupWidth - border, y + border, border, popupHeight - 2.0f * border, PopupBorderColor);
+
+    float lineY = y + padding;
+
+    for (const PopupLine &line : lines)
+    {
+        lineY += line.gapBefore ? gap : 0.0f;
+        context.renderHudTextLine(pStyle->fontName, line.colorAbgr, line.text, std::round(x + padding),
+            std::round(lineY), fontScale);
+        lineY += lineHeight;
+    }
+}
+
 std::string journalMapCoordinatesText(
     const GameplayScreenRuntime &context,
     const GameplayUiController::JournalScreenState &journalScreen,
@@ -853,6 +1159,9 @@ void renderJournalVectorMap(
     }
 
     renderRuntimeMapNotes(context, mapResolved, journalScreen, pins, &minimapState);
+    const JournalQuestMarkerHover questHover =
+        renderJournalQuestMarkerDoors(context, mapResolved, journalScreen, &minimapState);
+    renderJournalRemainingMonsters(context, mapResolved, journalScreen, &minimapState);
 
     const GameplayJournalMapPoint markerPoint = gameplayJournalWorldToScreen(
         context.partyX(),
@@ -881,6 +1190,8 @@ void renderJournalVectorMap(
             arrowHeight,
             mapResolved);
     }
+
+    renderJournalQuestMarkerPopup(context, mapResolved, questHover);
 }
 
 std::string journalMainIconTextureName(
@@ -3355,8 +3666,9 @@ void GameplayPartyOverlayRenderer::renderQuickReferenceOverlay(GameplayScreenRun
             const float naturalWidth = context.measureHudTextWidth(label.fontName, text);
             // A text fitted exactly loses its last letter to rounding when it is clamped: keep a margin, and stay
             // clear of a bitmap font's snap up to a whole scale.
-            // A long class name ("Elder Priest of the Light") shrinks further rather than lose its end.
-            const float minimumScale = rowIndex == 2 ? 0.4f : 14.0f / 19.0f;
+            // A long class name ("Elder Priest of the Light") or a named class bar ("Runic Power 35") shrinks further
+            // rather than lose its end.
+            const float minimumScale = rowIndex == 2 || rowIndex == 4 ? 0.4f : 14.0f / 19.0f;
             label.textScale = std::clamp((column->width / column->scale - 10) / std::max(1.0f, naturalWidth),
                 minimumScale, 1.0f);
             const float fontScale = row->scale * label.textScale;
@@ -3399,11 +3711,22 @@ void GameplayPartyOverlayRenderer::renderQuickReferenceOverlay(GameplayScreenRun
             3,
             std::to_string(summary.health.current),
             quickReferenceResourceColor(summary.health.current, summary.health.maximum));
-        renderMemberRow(
-            memberIndex,
-            4,
-            std::to_string(summary.spellPoints.current),
-            quickReferenceResourceColor(summary.spellPoints.current, summary.spellPoints.maximum));
+        // A class whose bar replaces spell points (ClassResources.h): the bar on the SP row, named, in its colour.
+        if (const ClassResourceDefinition *pClassBar = classResourceOf(character))
+        {
+            const uint32_t rgb = pClassBar->colors[0];
+            renderMemberRow(memberIndex, 4, Engine::tr("{bar} {points}", {{"bar", Engine::localize(pClassBar->name)},
+                {"points", int(character.classResource)}}),
+                0xff000000u | (rgb & 0xffu) << 16 | (rgb & 0xff00u) | (rgb >> 16 & 0xffu));
+        }
+        else
+        {
+            renderMemberRow(
+                memberIndex,
+                4,
+                std::to_string(summary.spellPoints.current),
+                quickReferenceResourceColor(summary.spellPoints.current, summary.spellPoints.maximum));
+        }
         renderMemberRow(
             memberIndex,
             5,
@@ -4832,6 +5155,10 @@ void GameplayPartyOverlayRenderer::renderJournalOverlay(GameplayScreenRuntime &c
                         journalScreen,
                         mapPins,
                         hasMinimapState ? &minimapState : nullptr);
+                    const JournalQuestMarkerHover questHover = renderJournalQuestMarkerDoors(
+                        context, *mapResolved, journalScreen, hasMinimapState ? &minimapState : nullptr);
+                    renderJournalRemainingMonsters(
+                        context, *mapResolved, journalScreen, hasMinimapState ? &minimapState : nullptr);
 
                     const GameplayJournalMapPoint markerPoint = gameplayJournalWorldToScreen(
                         context.partyX(),
@@ -4863,6 +5190,8 @@ void GameplayPartyOverlayRenderer::renderJournalOverlay(GameplayScreenRuntime &c
                             mapResolved->width,
                             mapResolved->height);
                     }
+
+                    renderJournalQuestMarkerPopup(context, *mapResolved, questHover);
                 }
             }
             else
@@ -5592,7 +5921,9 @@ void GameplayPartyOverlayRenderer::renderUtilitySpellOverlay(GameplayScreenRunti
                 continue;
             }
 
-            const std::string locationName = pBeacon->locationName.empty() ? pBeacon->mapName : pBeacon->locationName;
+            // Saved in English, as every stored text: shown in the language's words, as the beacon's page shows it.
+            const std::string locationName =
+                pBeacon->locationName.empty() ? pBeacon->mapName : Engine::localize(pBeacon->locationName);
             renderLabel(
                 locationName,
                 slotRect->x - 10.0f * slotRect->scale,
@@ -5969,6 +6300,12 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
     for (const SpellbookSkinTab &tab : skinTabs)
     {
         const bool isActive = tab.school == spellbook.school;
+        // A skinned tab and spell are drawn by hand, not as interactive layouts: they are listed for a pad's D-pad
+        // here.
+        const GameplayScreenRuntime::ResolvedHudLayoutElement tabScreen =
+            spellbookSkinScreenRect(*resolvedRoot, tab.rect);
+        context.gameplayUiRuntime().addRenderedGamepadButton(
+            tabScreen.x, tabScreen.y, tabScreen.width, tabScreen.height);
 
         if (tab.pPage != nullptr)
         {
@@ -5989,31 +6326,21 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
         }
     }
 
-    bool hasAnySpellbookSchool = false;
+    // The standard book's tabs: the nine schools at their fixed places on the right with the racial pages stacked below
+    // them, the later schools (Arcane, Summoning) on the left strip (spellbookStandardTabs); the button layouts give
+    // the art.
+    const std::vector<SpellbookSkinTab> standardTabs = skinTabs.empty()
+        ? spellbookStandardTabs([&context](SpellbookSchool school)
+            {
+                return context.activeMemberHasSpellbookSchool(school);
+            })
+        : std::vector<SpellbookSkinTab>();
 
-    for (const SpellbookSchoolUiDefinition &definition : spellbookSchoolUiDefinitions())
+    for (const SpellbookSkinTab &tab : standardTabs)
     {
-        if (context.activeMemberHasSpellbookSchool(definition.school))
-        {
-            hasAnySpellbookSchool = true;
-            break;
-        }
-    }
-
-    for (const SpellbookSchoolUiDefinition &definition : spellbookSchoolUiDefinitions())
-    {
-        if (!skinTabs.empty())
-        {
-            break;
-        }
-
-        if (!context.activeMemberHasSpellbookSchool(definition.school)
-            && !(definition.school == GameplayUiController::SpellbookSchool::Fire && !hasAnySpellbookSchool))
-        {
-            continue;
-        }
-
-        const GameplayScreenRuntime::HudLayoutElement *pLayout = context.findHudLayoutElement(definition.pButtonLayoutId);
+        const SpellbookSchoolUiDefinition *pDefinition = findSpellbookSchoolUiDefinition(tab.school);
+        const GameplayScreenRuntime::HudLayoutElement *pLayout =
+            pDefinition != nullptr ? context.findHudLayoutElement(pDefinition->pButtonLayoutId) : nullptr;
 
         if (pLayout == nullptr || pLayout->primaryAsset.empty())
         {
@@ -6028,23 +6355,12 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
             continue;
         }
 
-        const std::optional<GameplayScreenRuntime::ResolvedHudLayoutElement> resolved =
-            context.resolveHudLayoutElement(
-                definition.pButtonLayoutId,
-                width,
-                height,
-                pLayout->width > 0.0f ? pLayout->width : static_cast<float>(defaultTexture->width),
-                pLayout->height > 0.0f ? pLayout->height : static_cast<float>(defaultTexture->height));
-
-        if (!resolved)
-        {
-            continue;
-        }
-
-        const bool isActive = definition.school == spellbook.school;
+        const GameplayScreenRuntime::ResolvedHudLayoutElement resolved =
+            spellbookSkinScreenRect(*resolvedRoot, tab.rect);
+        const bool isActive = tab.school == spellbook.school;
         const std::string *pInteractiveAssetName = context.resolveInteractiveAssetName(
             *pLayout,
-            *resolved,
+            resolved,
             mouseX,
             mouseY,
             isLeftMousePressed);
@@ -6058,7 +6374,7 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
 
         if (texture)
         {
-            submitTexturedQuad(*texture, resolved->x, resolved->y, resolved->width, resolved->height);
+            submitTexturedQuad(*texture, resolved.x, resolved.y, resolved.width, resolved.height);
         }
     }
 
@@ -6114,6 +6430,11 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
     renderInteractiveButton("SpellbookQuickCastButton");
     renderInteractiveButton("SpellbookBattleOrdersButton");
 
+    // A spell the active member cannot cast again yet (SpellCooldowns.h) darkens with its seconds left.
+    const Party *pCooldownParty = context.partyReadOnly();
+    const Character *pCooldownMember = pCooldownParty != nullptr ? pCooldownParty->activeMember() : nullptr;
+    const GameplayObsidianPainter cooldownPainter(context, *resolvedRoot);
+
     if (pSkinPage != nullptr)
     {
         for (const SpellbookSkinSpell &spell : pSkinPage->spells)
@@ -6123,24 +6444,33 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
                 continue;
             }
 
+            const GameplayScreenRuntime::ResolvedHudLayoutElement spellScreen =
+                spellbookSkinScreenRect(*resolvedRoot, spell.rect);
+            context.gameplayUiRuntime().addRenderedGamepadButton(
+                spellScreen.x, spellScreen.y, spellScreen.width, spellScreen.height);
             const bool isHighlighted = spellbook.selectedSpellId == spell.spellId
-                || GameplayHudCommon::isPointerInsideResolvedElement(
-                    spellbookSkinScreenRect(*resolvedRoot, spell.rect), mouseX, mouseY);
+                || GameplayHudCommon::isPointerInsideResolvedElement(spellScreen, mouseX, mouseY);
             renderSkinAsset(isHighlighted ? spell.pHighlightedAsset : spell.pAsset, spell.rect);
+
+            if (pCooldownMember != nullptr)
+            {
+                cooldownPainter.spellCooldown(*pCooldownMember, spell.spellId,
+                    {spellScreen.x, spellScreen.y, spellScreen.width, spellScreen.height});
+            }
         }
     }
 
-    for (uint32_t spellOffset = 0; pSkinPage == nullptr && spellOffset < pSchoolDefinition->spellCount; ++spellOffset)
+    for (size_t i = 0; pSkinPage == nullptr && i < pSchoolDefinition->spellIds.size(); ++i)
     {
-        const uint32_t spellOrdinal = spellOffset + 1;
-        const uint32_t spellId = pSchoolDefinition->firstSpellId + spellOffset;
+        const uint32_t spellId = spellbookPlaceSpellId(pSchoolDefinition->spellIds[i],
+            [&context](uint32_t spell) { return context.activeMemberKnowsSpell(spell); });
 
         if (!context.activeMemberKnowsSpell(spellId))
         {
             continue;
         }
 
-        const std::string layoutId = spellbookSpellLayoutId(spellbook.school, spellOrdinal);
+        const std::string layoutId = spellbookSpellLayoutIdForSpell(spellId);
         const GameplayScreenRuntime::HudLayoutElement *pLayout = context.findHudLayoutElement(layoutId);
 
         if (pLayout == nullptr)
@@ -6187,6 +6517,12 @@ void GameplayPartyOverlayRenderer::renderSpellbookOverlay(GameplayScreenRuntime 
         if (texture)
         {
             submitTexturedQuad(*texture, resolved->x, resolved->y, resolved->width, resolved->height);
+        }
+
+        if (pCooldownMember != nullptr)
+        {
+            cooldownPainter.spellCooldown(*pCooldownMember, spellId,
+                {resolved->x, resolved->y, resolved->width, resolved->height});
         }
     }
 
@@ -7313,6 +7649,12 @@ void GameplayPartyOverlayRenderer::renderCharacterInspectOverlay(GameplayScreenR
         return;
     }
 
+    if (overlay.classInfo)
+    {
+        GameplayClassInfoView::render(context, width, height);
+        return;
+    }
+
     const GameplayScreenRuntime::HudLayoutElement *pRootLayout = context.findHudLayoutElement("CharacterInspectRoot");
     const GameplayScreenRuntime::HudLayoutElement *pTitleLayout = context.findHudLayoutElement("CharacterInspectTitle");
     const GameplayScreenRuntime::HudLayoutElement *pBodyLayout = context.findHudLayoutElement("CharacterInspectBody");
@@ -7956,9 +8298,35 @@ void GameplayPartyOverlayRenderer::renderSpellInspectOverlay(GameplayScreenRunti
         showMaster ? resolveWrappedLines(*pMasterLayout, overlay.master) : std::vector<std::string>{};
     const std::vector<std::string> grandmasterLines =
         showGrandmaster ? resolveWrappedLines(*pGrandmasterLayout, overlay.grandmaster) : std::vector<std::string>{};
-    const bool showDamage = pDamageLayout != nullptr && !overlay.damage.empty();
-    const std::vector<std::string> damageLines =
-        showDamage ? resolveWrappedLines(*pDamageLayout, overlay.damage) : std::vector<std::string>{};
+    // A spell with its own cooldown (spells.txt, SpellCooldowns.h) names it under the damage, and while it runs the
+    // active member's seconds left, read each frame so they count down with the popup open.
+    std::string cooldownText;
+    const SpellEntry *pInspectedSpell =
+        context.spellTable() != nullptr ? context.spellTable()->findById(int(overlay.spellId)) : nullptr;
+
+    if (pInspectedSpell != nullptr && pInspectedSpell->cooldownSeconds > 0.0f)
+    {
+        const Party *pInspectParty = context.partyReadOnly();
+        const Character *pInspectMember = pInspectParty != nullptr ? pInspectParty->activeMember() : nullptr;
+        const float left = pInspectMember != nullptr ? spellCooldownRemaining(*pInspectMember, overlay.spellId) : 0.0f;
+        const int64_t seconds = int64_t(std::lround(pInspectedSpell->cooldownSeconds));
+        cooldownText = left > 0.0f
+            ? Engine::tr("Cooldown: {seconds} s (ready again in {left} s)",
+                  {{"seconds", seconds}, {"left", int64_t(std::ceil(left))}})
+            : Engine::tr("Cooldown: {seconds} s", {{"seconds", seconds}});
+    }
+
+    const bool showDamage = pDamageLayout != nullptr && (!overlay.damage.empty() || !cooldownText.empty());
+    std::vector<std::string> damageLines = showDamage && !overlay.damage.empty()
+        ? resolveWrappedLines(*pDamageLayout, overlay.damage) : std::vector<std::string>{};
+
+    if (showDamage && !cooldownText.empty())
+    {
+        for (const std::string &line : resolveWrappedLines(*pDamageLayout, cooldownText))
+        {
+            damageLines.push_back(line);
+        }
+    }
     float rowsHeight = showDamage ? rowHeight(*pDamageLayout, damageLines) : 0.0f;
     bool hasRows = showDamage;
     bool hasMasteryRows = false;
@@ -8141,8 +8509,10 @@ void GameplayPartyOverlayRenderer::renderSpellInspectOverlay(GameplayScreenRunti
 
     renderSingleLine("SpellInspectTitle", overlay.title);
     renderSingleLine("SpellInspectSchool", overlay.school);
-    renderSingleLine("SpellInspectSpCostLabel", overlay.hasManaCost ? Engine::tr("SP Cost") : "");
-    renderSingleLine("SpellInspectSpCostValue", overlay.hasManaCost ? std::to_string(overlay.manaCost) : "");
+    renderSingleLine("SpellInspectSpCostLabel", !overlay.hasManaCost ? ""
+        : !overlay.costLabel.empty() ? overlay.costLabel : Engine::tr("SP Cost"));
+    renderSingleLine("SpellInspectSpCostValue", !overlay.hasManaCost ? ""
+        : !overlay.costText.empty() ? overlay.costText : std::to_string(overlay.manaCost));
 
     if (pBodyFont != nullptr)
     {
@@ -9006,7 +9376,9 @@ void GameplayPartyOverlayRenderer::renderCharacterDetailOverlay(GameplayScreenRu
     const std::vector<std::string> statLines = !overlay.statLines.empty() ? overlay.statLines
         : std::vector<std::string>{
             Engine::tr("Hit Points : {value}", {{"value", overlay.hitPointsText}}),
-            Engine::tr("Spell Points : {value}", {{"value", overlay.spellPointsText}}),
+            overlay.spellPointsLabel.empty()
+                ? Engine::tr("Spell Points : {value}", {{"value", overlay.spellPointsText}})
+                : Engine::tr("{bar} : {value}", {{"bar", overlay.spellPointsLabel}, {"value", overlay.spellPointsText}}),
             Engine::tr("Condition: {condition}", {{"condition", overlay.conditionText}}),
             Engine::tr("Quick Spell: {spell}", {{"spell", overlay.quickSpellText}})};
     for (const std::string &line : statLines)
@@ -9523,6 +9895,16 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
             std::to_string(summary.health.current) + " / " + std::to_string(summary.health.maximum));
         spellPointsValue = statRules.statValueText(
             std::to_string(summary.spellPoints.current) + " / " + std::to_string(summary.spellPoints.maximum));
+
+        // A class whose bar replaces spell points (ClassResources.h): the bar on the SP line, named and coloured.
+        if (const ClassResourceDefinition *pClassBar = classResourceOf(*pCharacter))
+        {
+            spellPointsValue = std::to_string(int(pCharacter->classResource)) + " / "
+                + std::to_string(int(pClassBar->maximum));
+            const uint32_t rgb = pClassBar->colors[0];
+            statLabelColors["characterstatspellpointslabel"] =
+                0xff000000u | (rgb & 0xffu) << 16 | (rgb & 0xff00u) | (rgb >> 16 & 0xffu);
+        }
         armorClassValue = statRules.statValueText(formatSheetValue(summary.armorClass));
         conditionValue = Engine::localizeKnown(summary.conditionText);
         quickSpellValue = Engine::localizeKnown(summary.quickSpellText);
@@ -10370,6 +10752,11 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
 
         if (isAdventurersInnRoster && normalizedLayoutId.starts_with("adventurersinn") && pLayout->interactive)
         {
+            if (normalizedLayoutId == "adventurersinnhirebutton" && party.recruitmentLocked())
+            {
+                continue;
+            }
+
             const size_t innCount = party.adventurersInnMembers().size();
             const size_t maximumOffset =
                 innCount > AdventurersInnVisibleCount ? innCount - AdventurersInnVisibleCount : 0;
@@ -10965,6 +11352,13 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
             {
                 label = Engine::localizeKnown(quickSpellRow->label);
             }
+            else if (normalizedLayoutId == "characterstatspellpointslabel" && pCharacter != nullptr)
+            {
+                if (const ClassResourceDefinition *pClassBar = classResourceOf(*pCharacter))
+                {
+                    label = Engine::localize(pClassBar->name);
+                }
+            }
 
             label = replaceAllText(label, "{gold}", std::to_string(party.gold()));
             label = replaceAllText(label, "{food}", std::to_string(party.food()));
@@ -10999,10 +11393,17 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
                 label,
                 "{character_class_race}",
                 pCharacter != nullptr ? party.rules().classes.displayName(party, *pCharacter) : "");
+            const ClassResourceDefinition *pQuickClassBar =
+                pCharacter != nullptr ? classResourceOf(*pCharacter) : nullptr;
             label = replaceAllText(
                 label,
                 "{quick_stats}",
-                pCharacter != nullptr
+                pQuickClassBar != nullptr
+                    ? Engine::tr("HP {health}/{maximumHealth}\n{bar} {amount}/{maximum}",
+                        {{"health", pCharacter->health}, {"maximumHealth", pCharacter->maxHealth},
+                            {"bar", Engine::localize(pQuickClassBar->name)},
+                            {"amount", int(pCharacter->classResource)}, {"maximum", int(pQuickClassBar->maximum)}})
+                : pCharacter != nullptr
                     ? Engine::tr("HP {health}/{maximumHealth}\nSP {spellPoints}/{maximumSpellPoints}",
                         {{"health", pCharacter->health}, {"maximumHealth", pCharacter->maxHealth},
                             {"spellPoints", pCharacter->spellPoints},
@@ -11272,6 +11673,13 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
 
                         GameplayHudOverlaySupport::renderReagentQuantity(context, item,
                             itemRect.x, itemRect.y, itemRect.width, itemRect.height, gridMetrics.scale);
+                        if (item.stolen && cellsBottom - cellsTop >= gridMetrics.cellHeight * 0.6f)
+                        {
+                            GameplayHudOverlaySupport::renderContrabandMark(context,
+                                gridMetrics.x + float(item.gridX + item.width) * gridMetrics.cellWidth,
+                                cellsTop, std::min(gridMetrics.cellWidth, gridMetrics.cellHeight));
+                        }
+
                         if (inspectedCharacterCanAct)
                         {
                             GameplayRenderedInspectableHudItem inspectableItem = {};
@@ -11548,10 +11956,12 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
                     levelLayout.textColorAbgr = textColorAbgr;
                     levelLayout.textAlignX = UiLayoutManager::TextAlignX::Right;
                     levelLayout.textAlignY = UiLayoutManager::TextAlignY::Middle;
+                    // A three-digit level beside a bonus ("111+14") is wider than the header: the box grows left
+                    // to the measured start, where the cost tag already stands aside, so no digit is clamped off.
                     GameplayResolvedHudLayoutElement levelResolved = {};
-                    levelResolved.x = resolvedLevelHeader->x;
+                    levelResolved.x = std::min(resolvedLevelHeader->x, levelLeft - 2.0f * levelScale);
                     levelResolved.y = nameResolved.y;
-                    levelResolved.width = resolvedLevelHeader->width - bonusWidth;
+                    levelResolved.width = levelRight - bonusWidth - levelResolved.x;
                     levelResolved.height = rowHeightPixels;
                     levelResolved.scale = resolvedLevelHeader->scale;
                     context.renderLayoutLabel(levelLayout, levelResolved, row.level, false,
@@ -11800,8 +12210,12 @@ void GameplayPartyOverlayRenderer::renderCharacterOverlay(
                 AdventurersInnColumn2Y + uiViewport.y / baseScale,
                 130.0f,
                 16.0f);
+            const ClassResourceDefinition *pInnClassBar = classResourceOf(*pCharacter);
             renderInnLabel(
-                Engine::tr("SP: {value}", {{"value", pCharacter->spellPoints}}),
+                pInnClassBar != nullptr
+                    ? Engine::tr("{bar}: {value}", {{"bar", Engine::localize(pInnClassBar->name)},
+                        {"value", int(pCharacter->classResource)}})
+                    : Engine::tr("SP: {value}", {{"value", pCharacter->spellPoints}}),
                 AdventurersInnColumn2X + uiViewport.x / baseScale,
                 AdventurersInnColumn2Y + AdventurersInnColumnLineStep + uiViewport.y / baseScale,
                 130.0f,
@@ -12699,11 +13113,14 @@ void GameplayPartyOverlayRenderer::renderActorInspectOverlay(GameplayScreenRunti
     renderMultilineTextForLayout("ActorInspectEffectsBody", effectRows, 0.0f);
 
     const MonsterRules &monsterRules = gameRulesFor(context.partyReadOnly()).monsters;
+    // A pet shows its row's resistances with its summoner's mastery bonus.
     const auto resistanceText =
-        [&reveal, &unknownValueText, &monsterRules, &actorState](int value)
+        [&reveal, &unknownValueText, &monsterRules, &actorState, &runtimeActorState](int value)
         {
-            return reveal.resistances ? monsterRules.monsterResistanceText(value, actorState.rulesetFacts)
-                                      : unknownValueText;
+            return reveal.resistances
+                ? monsterRules.monsterResistanceText(
+                      petBodyResistance(value, runtimeActorState.petResistanceBonus), actorState.rulesetFacts)
+                : unknownValueText;
         };
 
     for (const char *pLabelId : {

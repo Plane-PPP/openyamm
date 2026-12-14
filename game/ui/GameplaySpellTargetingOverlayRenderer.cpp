@@ -1,12 +1,17 @@
 #include "game/ui/GameplaySpellTargetingOverlayRenderer.h"
+#include "engine/Localization.h"
 
 #include "game/gameplay/GameplayScreenRuntime.h"
 #include "game/gameplay/GameplaySpellService.h"
+#include "game/party/Party.h"
 #include "game/party/SpellIds.h"
+#include "game/party/SpellSchool.h"
+#include "game/rules/ArcaneSpellRules.h"
 #include "game/ui/GameplayHudCommon.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace OpenYAMM::Game
 {
@@ -31,6 +36,22 @@ uint32_t makeAbgr(uint8_t red, uint8_t green, uint8_t blue)
 uint32_t withAlpha(uint32_t abgr, uint8_t alpha)
 {
     return (abgr & 0x00ffffffu) | (uint32_t(alpha) << 24);
+}
+
+// The mastery the pending spell is cast at: a scroll's or a wand's, else the caster's in the spell's school.
+SkillMastery pendingCastMastery(
+    const GameplayScreenState::PendingSpellTargetState &pendingSpellCast,
+    const Party *pParty)
+{
+    if (pendingSpellCast.skillLevelOverride > 0 && pendingSpellCast.skillMasteryOverride != SkillMastery::None)
+    {
+        return pendingSpellCast.skillMasteryOverride;
+    }
+
+    const Character *pCaster = pParty != nullptr ? pParty->member(pendingSpellCast.casterMemberIndex) : nullptr;
+    const std::optional<std::string> school = resolveMagicSkillName(pendingSpellCast.spellId);
+    const CharacterSkill *pSkill = pCaster != nullptr && school ? pCaster->findSkill(*school) : nullptr;
+    return pSkill != nullptr ? pSkill->mastery : SkillMastery::Normal;
 }
 } // namespace
 
@@ -94,11 +115,50 @@ void GameplaySpellTargetingOverlayRenderer::renderPendingSpellTargetingOverlay(
     promptRect.height = std::round(24.0f * overlayScale);
     promptRect.scale = overlayScale;
     context.renderLayoutLabel(promptLayout, promptRect, prompt);
+
+    if (isSpellId(pendingSpellCast.spellId, SpellId::FingerOfDeath))
+    {
+        const IGameplayWorldRuntime *pWorld = context.worldRuntime();
+        const Party *pParty = context.partyReadOnly();
+        const std::optional<size_t> actor = pWorld ? pWorld->spellActionHoveredActorIndex() : std::nullopt;
+        if (!pParty || !actor)
+        {
+            return;
+        }
+        const auto preview = PartySpellSystem::fingerOfDeathPreview(
+            *pParty, pendingSpellCast.casterMemberIndex, *pWorld, *actor,
+            spellService.makePendingTargetSelectionRequest());
+        if (!preview)
+        {
+            return;
+        }
+        std::string label;
+        if (preview->fatalChance() > 0)
+        {
+            char percent[16] = {};
+            std::snprintf(percent, sizeof(percent), "%.3g", preview->fatalChance() * 100);
+            label = Engine::tr("{chance}% fatal", {{"chance", percent}});
+        }
+        else
+        {
+            label = preview->woundsOnFailure ? Engine::tr("Wounds") : Engine::tr("Immune");
+        }
+        promptRect.width = std::min(uiViewport.width, 120.0f * overlayScale);
+        promptRect.x = std::clamp(cursorX - promptRect.width * 0.5f, uiViewport.x,
+            uiViewport.x + uiViewport.width - promptRect.width);
+        promptRect.y = cursorY + 18.0f * overlayScale;
+        if (promptRect.y + promptRect.height > uiViewport.y + uiViewport.height)
+        {
+            promptRect.y = cursorY - 18.0f * overlayScale - promptRect.height;
+        }
+        context.renderLayoutLabel(promptLayout, promptRect, label);
+    }
 }
 
 std::optional<GameplaySpellTargetingOverlayRenderer::AreaMarkerVisualPolicy>
 GameplaySpellTargetingOverlayRenderer::resolveAreaMarkerVisualPolicy(
-    const GameplayScreenState::PendingSpellTargetState &pendingSpellCast)
+    const GameplayScreenState::PendingSpellTargetState &pendingSpellCast,
+    const Party *pParty)
 {
     if (!pendingSpellCast.active || pendingSpellCast.targetKind != PartySpellCastTargetKind::GroundPoint)
     {
@@ -132,6 +192,23 @@ GameplaySpellTargetingOverlayRenderer::resolveAreaMarkerVisualPolicy(
         policy.shaderFrequency = 2.2f;
         policy.shaderPrimaryBandWidth = 0.09f;
         policy.shaderSecondaryBandWidth = 0.055f;
+        return policy;
+    }
+
+    // Arcane Magic's points on the ground (ArcaneSpellRules.h): the cage's circle and the rune's blast, in the school's
+    // violet; the rune's turns slower, as it lies in wait.
+    if (spellId == SpellId::ArcaneCage || spellId == SpellId::ArcaneWardingRune)
+    {
+        const bool cage = spellId == SpellId::ArcaneCage;
+        policy.radius = cage ? ArcaneSpell::cageRadius(pendingCastMastery(pendingSpellCast, pParty))
+                             : ArcaneSpell::RuneBlastRadius;
+        policy.ringColorAbgr = withAlpha(makeAbgr(206, 150, 255), 220);
+        policy.baseColorAbgr = makeAbgr(150, 84, 255);
+        policy.accentColorAbgr = makeAbgr(238, 214, 255);
+        policy.shaderSpeed = cage ? 4.6f : 2.8f;
+        policy.shaderFrequency = cage ? 2.4f : 1.6f;
+        policy.shaderPrimaryBandWidth = cage ? 0.10f : 0.06f;
+        policy.shaderSecondaryBandWidth = cage ? 0.065f : 0.04f;
         return policy;
     }
 

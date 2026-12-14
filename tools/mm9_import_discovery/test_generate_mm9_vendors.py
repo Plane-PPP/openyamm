@@ -378,9 +378,9 @@ class GenerateMm9VendorsTests(unittest.TestCase):
                         for row in rows
                     ))
                 if vendor["source_type"] == "Magic":
-                    # MM9's own spellbooks (mm9_spellbooks.py), never another world's.
+                    # MM9's own spellbooks, including the seven restored MM6 spells.
                     self.assertTrue(all(
-                        10901 <= int(row["item_id"]) <= 10999
+                        10881 <= int(row["item_id"]) <= 10999
                         and mm9_items[int(row["item_id"])].equip_stat == "Book"
                         and "World:mm9" in mm9_items[int(row["item_id"])].content_flags
                         for row in rows
@@ -390,7 +390,7 @@ class GenerateMm9VendorsTests(unittest.TestCase):
                         generate_mm9_vendors.spell_school(mm9_items[int(row["item_id"])]) == school
                         or school == "All"
                         or (school == "Elemental" and generate_mm9_vendors.spell_school(
-                            mm9_items[int(row["item_id"])]) in {"Fire", "Air", "Water", "Earth"})
+                            mm9_items[int(row["item_id"])]) in {"Fire", "Air", "Water", "Earth", "Arcane"})
                         # MM9's Spirit school merges MM6-MM8 Spirit, Mind and Body.
                         or (school == "Spirit" and generate_mm9_vendors.spell_school(
                             mm9_items[int(row["item_id"])]) in {"Mind", "Body"})
@@ -409,6 +409,12 @@ class GenerateMm9VendorsTests(unittest.TestCase):
                     self.assertTrue(stocked_only or all(
                         len(spells) >= generate_mm9_vendors.SPELLBOOK_SPELLS_PER_SCHOOL * schools
                         for spells in pages.values()))
+
+            restored = [10881, 10882, 10883, 10884, 10885, 10887, 10888]
+            self.assertTrue(set(restored) <= {int(row["item_id"]) for row in stock_rows})
+            self.assertEqual(
+                [generate_mm9_vendors.spell_school(mm9_items[i]) for i in restored],
+                ["Fire", "Fire", "Spirit", "Spirit", "Light", "Dark", "Dark"])
 
             # Frosgard's and Lindisfarne's spellbook shops stock every Expert and Master book of their listed schools
             # on each restock (user decision 2026-11-09).

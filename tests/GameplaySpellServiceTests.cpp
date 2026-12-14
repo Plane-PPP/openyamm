@@ -4,11 +4,15 @@
 #include "game/data/GameDataLoader.h"
 #include "game/gameplay/GameMechanics.h"
 #include "game/gameplay/GameplayActionController.h"
+#include "game/gameplay/GameplayInputController.h"
 #include "game/items/ItemEnchantRuntime.h"
 #include "game/party/SpellIds.h"
 #include "game/rules/GameRules.h"
 #include "game/rules/SpellRules.h"
 #include "game/ui/GameplayOverlayAdapters.h"
+#include "game/ui/GameplaySoloBarSelector.h"
+#include "game/ui/GameplaySoloHud.h"
+#include "game/ui/GameplayUiRuntime.h"
 #include "tests/PartySpellTestHarness.h"
 
 #include <doctest/doctest.h>
@@ -16,6 +20,59 @@
 #include <algorithm>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
+
+TEST_CASE("solo blaster bolts share the muzzle and keep their heading past the picked point")
+{
+    using namespace OpenYAMM;
+    Tests::PartySpellTestWorldRuntime world;
+    Game::GameSession session;
+    auto &fx = session.gameplayFxService();
+    CHECK_FALSE(fx.blasterSource(world));
+    fx.setBlasterMuzzle(std::array<float, 2>{0.25f, -0.3f});
+    const auto source = fx.blasterSource(world);
+    REQUIRE(source);
+    CHECK(source->x == doctest::Approx(32.0f));
+    CHECK(source->y < 0.0f);
+    CHECK(source->z < world.partyEyeZ());
+    auto &shots = session.gameplayProjectileService().projectiles();
+    using Shot = Game::GameplayProjectileService::ProjectileState;
+    shots.resize(4);
+    for (uint32_t i = 0; i < shots.size(); ++i)
+    {
+        shots[i].sourceKind = i == 3 ? Shot::SourceKind::Actor : Shot::SourceKind::Party;
+        shots[i].projectileId = i + 1;
+        shots[i].firedDistance = 400.0f;
+        shots[i].sourceX = source->x;
+        shots[i].sourceY = source->y;
+        shots[i].sourceZ = source->z;
+        shots[i].x = source->x + 80.0f;
+        shots[i].y = source->y + float(i);
+        shots[i].z = source->z + 60.0f;
+    }
+    fx.noteBlasterShot(world, 2);
+    fx.syncProjectilePresentation();
+    const auto &shown = fx.activeProjectilePresentationStates();
+    REQUIRE(shown.size() == 4);
+    CHECK(shown[0].x == shots[0].x);
+    CHECK(shown[3].x == shots[3].x);
+    CHECK(shown[1].y / shown[1].x == doctest::Approx(source->y / source->x));
+    CHECK(shown[1].y == doctest::Approx(shown[2].y));
+    // The effect adds back the default eight-unit sprite centre.
+    CHECK((shown[1].z + 8.0f - world.partyEyeZ()) / shown[1].x
+        == doctest::Approx((source->z - world.partyEyeZ()) / source->x));
+    fx.setBlasterMuzzle(std::nullopt);
+    fx.syncProjectilePresentation();
+    CHECK(shown[1].y / shown[1].x == doctest::Approx(shots[1].y / shots[1].x));
+    CHECK(shown[1].y < shown[2].y);
+    shots[1].x += 1600.0f;
+    shots[1].z += 1200.0f;
+    fx.syncProjectilePresentation();
+    CHECK(shown[1].x == shots[1].x);
+    CHECK(shown[1].y == shots[1].y);
+    CHECK(shown[1].z + 8.0f == doctest::Approx(shots[1].z));
+}
 
 TEST_CASE("quick Heal goes to the member most in danger, else to the one it helps most (GAPS A7.2)")
 {
@@ -1201,4 +1258,111 @@ TEST_CASE("a bow shot with no actor under the crosshair flies at a standing dest
         CHECK_EQ(result.attack.mode, Game::CharacterAttackMode::Melee);
         CHECK(world.shots.empty());
     }
+}
+
+TEST_CASE("solo run on a touch screen: a tap on an action bar key casts under mouse look, a long press opens its "
+          "selector (issue #115)")
+{
+    using namespace OpenYAMM;
+    const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
+    Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(sourceRoot, sourceRoot / "assets_dev", Engine::AssetScaleTier::X1));
+    Game::GameDataLoader loader;
+    REQUIRE(loader.loadForHeadlessGameplay(assets));
+    Game::GameDataRepository data;
+    data.bind(loader);
+    Game::Party party;
+    party.seed(Tests::createSpellRegressionPartySeed());
+    Game::Character *pCaster = party.member(0);
+    REQUIRE(pCaster != nullptr);
+    pCaster->skills["BodyMagic"] = {"BodyMagic", 5, Game::SkillMastery::Normal};
+    pCaster->learnSpell(Game::spellIdValue(Game::SpellId::Heal));
+    pCaster->quickSpellName.clear();
+    pCaster->actionBar[2] = {Game::ActionBarSlotKind::Spell, uint32_t(Game::spellIdValue(Game::SpellId::Heal)), {}};
+    party.member(1)->health = 1;
+    Tests::PartySpellTestWorldRuntime world;
+    world.bindParty(&party);
+    Game::GameSession session;
+    session.bindDataRepository(&data);
+    session.bindActiveWorldRuntime(&world);
+    Game::GameplayScreenRuntime &runtime = session.gameplayScreenRuntime();
+    CastingSceneAdapter scene(party, world, loader.getSpellTable());
+    runtime.bindSceneAdapter(&scene);
+    // Modern controls, Android's default: play looks with the mouse, so a mouse's clicks need the free cursor.
+    Game::GameSettings settings;
+    settings.soloHudPreview = true;
+    REQUIRE(settings.controlScheme == Game::ControlScheme::Modern);
+    runtime.bindSettings(&settings);
+    std::ifstream layoutFile(sourceRoot / "assets_dev/engine/ui/gameplay/gameplay.yml");
+    std::ostringstream layoutText;
+    layoutText << layoutFile.rdbuf();
+    REQUIRE(session.gameplayUiRuntime().layoutManager().loadLayoutText("gameplay.yml", layoutText.str()));
+    REQUIRE(runtime.soloHud());
+    constexpr int Width = 1600;
+    constexpr int Height = 900;
+    const std::optional<Game::SoloHudRect> key = Game::GameplaySoloHud::barSlotRect(runtime, Width, Height, 2);
+    REQUIRE(key.has_value());
+
+    Game::GameplayInputFrame input = {};
+    input.screenWidth = Width;
+    input.screenHeight = Height;
+    input.pointerX = key->x + key->width / 2;
+    input.pointerY = key->y + key->height / 2;
+    const auto frame = [&]()
+    {
+        Game::GameplayInputController::updateSharedGameplayInputFrame(
+            session.gameplayScreenState(),
+            runtime,
+            session.gameplaySpellService(),
+            Game::GameplaySharedInputFrameConfig{
+                .pKeyboardState = input.keyboardState(),
+                .pInputFrame = &input,
+                .screenWidth = Width,
+                .screenHeight = Height,
+                .pointerX = input.pointerX,
+                .pointerY = input.pointerY,
+                .leftButtonPressed = input.leftMouseButton.held,
+                .rightButtonPressed = input.rightMouseButton.held,
+                .hasReadyMember = true,
+                .canBeginQuickCast = true,
+            });
+    };
+    const int spellPoints = pCaster->spellPoints;
+
+    // A mouse click under mouse look is not the bar's (the cursor is not free): as before.
+    input.leftMouseButton = {.held = true, .pressed = true};
+    frame();
+    CHECK_EQ(scene.casts, 0);
+    CHECK_EQ(pCaster->spellPoints, spellPoints);
+    input.leftMouseButton = {.released = true};
+    frame();
+
+    // The finger's tap on the key, one held frame and its release, casts the key's spell.
+    input.mobileHudTouch = true;
+    input.leftMouseButton = {.held = true, .pressed = true};
+    frame();
+    CHECK_EQ(scene.casts, 1);
+    CHECK_LT(pCaster->spellPoints, spellPoints);
+    CHECK_GT(party.member(1)->health, 1);
+    input.mobileHudTouch = false;
+    input.leftMouseButton = {.released = true};
+    frame();
+    CHECK_FALSE(Game::GameplaySoloBarSelector::isOpen(runtime));
+
+    // The Inspect button's right press over the key inspects it; it opens nothing.
+    input.rightMouseButton = {.held = true, .pressed = true};
+    frame();
+    CHECK_FALSE(Game::GameplaySoloBarSelector::isOpen(runtime));
+    input.rightMouseButton = {.released = true};
+    frame();
+
+    // A long press on the key opens its selector, the touch screen's Ctrl+click.
+    input.mobileLongPress = true;
+    input.rightMouseButton = {.held = true, .pressed = true};
+    frame();
+    CHECK(Game::GameplaySoloBarSelector::isOpen(runtime));
+    CHECK(Game::GameplaySoloBarSelector::takesPointer(runtime));
+    CHECK_EQ(scene.casts, 1);
+    runtime.bindSceneAdapter(nullptr);
+    runtime.bindSettings(nullptr);
 }

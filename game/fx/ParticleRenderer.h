@@ -11,6 +11,7 @@ struct Vec3;
 namespace OpenYAMM::Game
 {
 class ParticleSystem;
+class SpellGeometry;
 class WorldFxRenderResources;
 struct WorldFxGlowBillboard;
 
@@ -26,6 +27,8 @@ public:
         const float *pViewMatrix,
         const bx::Vec3 &cameraPosition,
         float aspectRatio,
-        std::span<const WorldFxGlowBillboard> glows);
+        float verticalFovDegrees,
+        std::span<const WorldFxGlowBillboard> glows,
+        const SpellGeometry &spells);
 };
 }

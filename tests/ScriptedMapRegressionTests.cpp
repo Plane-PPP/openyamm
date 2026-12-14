@@ -366,7 +366,7 @@ public:
         setCurrentGameMinutes(currentGameMinutes() + minutes);
     }
 
-    void refreshRulesetMonsters() override
+    void refreshRulesetMonsters(uint32_t = 0) override
     {
     }
 
@@ -603,7 +603,8 @@ public:
         float partyY,
         float partyZ,
         uint32_t sourcePartyMemberIndex,
-        bool critical) override
+        bool critical,
+        bool = false) override
     {
         (void)actorIndex;
         (void)spellId;
@@ -5632,6 +5633,20 @@ TEST_CASE("mm7 global mmmerge supplement applies hatchling fixups and has no Ver
         CHECK_FALSE(globalEventProgram->hasEvent(eventId));
     }
 
+    // The hatchling has its own topic 10003; event 789 stays Mia Lucille's "Dragon" talk on Emerald Island (#47).
+    {
+        OpenYAMM::Game::EventRuntime eventRuntime = {};
+        OpenYAMM::Game::Party party = makeScriptedRegressionParty();
+        party.addFood(200);
+        OpenYAMM::Game::EventRuntimeState runtimeState = {};
+
+        REQUIRE(eventRuntime.executeEventById(std::nullopt, globalEventProgram, 789, runtimeState, &party));
+        CHECK_EQ(party.food(), 200);
+        CHECK_FALSE(runtimeState.namedGlobalVars.contains("MMerge.CrossContinents.DragonFood"));
+        REQUIRE_FALSE(runtimeState.messages.empty());
+        CHECK(runtimeState.messages.back().starts_with("The Dragon of Emerald Island lives in a cave"));
+    }
+
     {
         OpenYAMM::Game::EventRuntime eventRuntime = {};
         OpenYAMM::Game::Party party = makeScriptedRegressionParty();
@@ -5644,7 +5659,7 @@ TEST_CASE("mm7 global mmmerge supplement applies hatchling fixups and has no Ver
         REQUIRE(eventRuntime.executeEventById(
             std::nullopt,
             globalEventProgram,
-            789,
+            10003,
             runtimeState,
             &party,
             &sceneContext));
@@ -5657,7 +5672,7 @@ TEST_CASE("mm7 global mmmerge supplement applies hatchling fixups and has no Ver
         REQUIRE(eventRuntime.executeEventById(
             std::nullopt,
             globalEventProgram,
-            789,
+            10003,
             runtimeState,
             &party,
             &sceneContext));
@@ -5666,7 +5681,7 @@ TEST_CASE("mm7 global mmmerge supplement applies hatchling fixups and has no Ver
         REQUIRE(eventRuntime.executeEventById(
             std::nullopt,
             globalEventProgram,
-            789,
+            10003,
             runtimeState,
             &party,
             &sceneContext));
@@ -9244,6 +9259,26 @@ TEST_CASE("mm6 merged indoor maps normalize legacy static lights to visible whit
         CHECK_EQ(light.green, 255);
         CHECK_EQ(light.blue, 255);
     }
+}
+
+TEST_CASE("an actor binding's own attack_timing: clip lets its clip time its attack (Kore's Hatch Warden)")
+{
+    using OpenYAMM::Game::actorEntryClipsTimeAttacks;
+    // The entry's own key wins; without it the file's, as before.
+    CHECK(actorEntryClipsTimeAttacks(YAML::Load("{descriptor: a, attack_timing: clip}"), "sprite") == true);
+    CHECK(actorEntryClipsTimeAttacks(YAML::Load("{descriptor: a, attack_timing: sprite}"), "clip") == false);
+    CHECK(actorEntryClipsTimeAttacks(YAML::Load("{descriptor: a}"), "sprite") == false);
+    CHECK(actorEntryClipsTimeAttacks(YAML::Load("{descriptor: a}"), "clip") == true);
+    CHECK_FALSE(actorEntryClipsTimeAttacks(YAML::Load("{descriptor: a, attack_timing: frame}"), "sprite").has_value());
+    // A shipped manifest still loads with every entry as its file says (no entry carries the key today).
+    const OpenYAMM::Tests::RegressionMapLoader &mapLoader = requireRegressionMapLoader();
+    OpenYAMM::Game::ActorModelManifest models;
+    std::string error;
+    REQUIRE_MESSAGE(models.load(mapLoader.assetFileSystem, {"worlds/mm8/models/actors.yml"}, {},
+        mapLoader.gameDataLoader.getMonsterTable(), error), error);
+    const OpenYAMM::Game::MonsterEntry *pMonster = mapLoader.gameDataLoader.getMonsterTable().findById(28);
+    REQUIRE(pMonster != nullptr);
+    CHECK_FALSE(models.find(pMonster->internalName)->clipsTimeAttacks);
 }
 
 TEST_CASE("mm8 Ogre peasant bindings resolve all civilian tiers without combat animations or equipment")

@@ -19,9 +19,11 @@
 #include "game/gameplay/GameplayScreenRuntime.h"
 #include "game/gameplay/GameplayDialogController.h"
 #include "game/gameplay/GameplayRuntimeInterfaces.h"
+#include "game/gameplay/SummonerPetRuntime.h"
 #include "game/gameplay/TurnBasedCombatRuntime.h"
 #include "game/maps/SaveGame.h"
 #include "game/party/PlaythroughStatistics.h"
+#include "game/gameplay/QuestHandInMarkers.h"
 #include "game/mm9/Mm9QuestMarkers.h"
 #include "game/rules/LentAura.h"
 #include "game/rules/maw/MawRules.h"
@@ -131,7 +133,11 @@ public:
     // Changes the options of the game's ruleset mid-game (the Current game page): MAW re-sizes the current map's
     // monsters now and every other map's when it loads. The caller checks what the ruleset allows.
     void setRulesetOptions(const RulesetOptions &options);
-    // The rules the ruleset plays by; null for Standard.
+    // Mutator changes apply to the next population. Saved encounters keep their original stats and rewards.
+    const DoomfallOptions &mapDoomfall() const { return m_mapDoomfall; }
+    DoomfallOptions savedMapDoomfall(const std::string &mapFileName) const;
+    void setMapDoomfall(const DoomfallOptions &options);
+    // The current game shares its combat preferences across its parties.
     const GameRules *rulesetGameRules() const;
     // A co-op session (devdocs/plans/MULTIPLAYER_LISTEN_SERVER_ARCHITECTURE.md, "Co-op rules"): the world belongs to
     // several players, so nothing this game shows may stop it. Its own screens (inventory, spellbook, journal,
@@ -390,6 +396,13 @@ public:
     // Root of the game's named random streams (game/rules/RandomStreams.h), chosen at new game and saved.
     uint64_t randomRootSeed() const;
     void setRandomRootSeed(uint64_t rootSeed);
+    // Scenarios (ScenarioRuntimeDriver): every map visit's seed (its chests, encounter sizes, the actors' rolls seeded
+    // from their ids) comes from the random root seed, so that a run with the runner's fixed root seed repeats itself
+    // (audit ROB-2-8). Normal play leaves it off: each visit draws a new seed (RandomStreams.h, the per-visit seeds).
+    void setMapVisitSeedsFromRootSeed(bool fromRootSeed);
+    // The seed of the map visit about to begin when the visits' seeds come from the root seed (the root seed, the
+    // map and the visit's number since the root seed was set), else nothing: the world draws its own.
+    std::optional<uint32_t> takeMapVisitSeed(const std::string &mapFileName);
     // Where MAW's Beyond Madness death ledger lives, for every MAW game the session creates (scenarios keep it in their
     // own save folder); the default is the game's saves folder.
     void setMadnessLedgerFile(const std::filesystem::path &file);
@@ -490,7 +503,10 @@ public:
 
     IGameplayWorldRuntime *activeWorldRuntime() const;
     void bindActiveWorldRuntime(IGameplayWorldRuntime *pWorldRuntime);
+    // The marker over an actor: MM9's (Mm9QuestMarkers.h), else a placed NPC's quest hand-in (QuestHandInMarkers.h).
     Mm9QuestMarkerState questMarkerForActor(size_t actorIndex) const;
+    // The loaded map's house doors with a quest hand-in marker (QuestHandInMarkers.h); empty with the setting off.
+    const std::vector<QuestMarkerDoor> &questMarkerDoors() const;
     const GameplayInputFrame *currentGameplayInputFrame() const;
     void bindCurrentGameplayInputFrame(const GameplayInputFrame *pInputFrame);
     // Fast mode's factor on the gameplay delta (1 in scenarios): overheard talk runs its timeline at real pace,
@@ -605,9 +621,10 @@ public:
         const IndoorSceneRuntime::Snapshot &snapshot
     );
 
-    // The layout identity of the map whose runtime is being built (MapAssetInfo::layoutIdentity): the capture
-    // functions stamp it on that map's state (devdocs/SAVED_MAP_STATE_IDENTITY.md).
-    void setCurrentMapLayoutIdentity(uint64_t identity);
+    // The layout identity of the map whose runtime is being built (MapAssetInfo::layoutIdentity) and, indoors, how
+    // many actors it places itself (its scene's; a fill adds the spawn points' after them): the capture functions
+    // stamp them on that map's state (devdocs/SAVED_MAP_STATE_IDENTITY.md).
+    void setCurrentMapLayoutIdentity(uint64_t identity, uint32_t indoorPlacedActorCount = 0);
     // Drops a map's saved state (doors, mechanisms, actors, chests, items on the ground, map and decoration
     // variables, timers): the map starts from its initial state when it is next built. With partyInside (a save made
     // in that map is being loaded) the party's saved place and camera there go too, so the party starts at the map's
@@ -684,6 +701,7 @@ private:
         float movementDeltaSeconds,
         float frameDeltaSeconds);
     void updateMm9QuestMarkerCache();
+    void updateQuestHandInMarkerCache();
     // Takes the events' cinematic and shake requests, the skip keys and advances the cinematic; true while one plays
     // (the frame's input is then m_cinematicInputFrame: nothing held).
     bool updateCinematics(const GameplayInputFrame &input, float deltaSeconds);
@@ -709,6 +727,8 @@ private:
     // Twice a second in a host's game with other players: every party is lent the auras of the parties within the
     // aid reach of it (no line of sight needed; the user, 2026-11-21), the strongest of each.
     void updateLentAuras(float deltaSeconds);
+    // The pets of the local party and of every guest in the map (SummonerPetRuntime).
+    void updateSummonerPets(IGameplayWorldRuntime &worldRuntime, float deltaSeconds);
     float m_lentAuraSeconds = 0.0f;
     bool m_aurasLent = false;
 
@@ -757,6 +777,8 @@ private:
     GameplaySpellService m_gameplaySpellService;
     PlayerCommands m_playerCommands;
     TurnBasedCombatRuntime m_turnBasedCombatRuntime;
+    // The Summoner's pets' bodies for the local party and the guests' (not run on a co-op guest's game).
+    SummonerPetRuntime m_summonerPetRuntime;
     size_t m_turnBasedPendingWorldActions = 0;
     GameplayScreenRuntime m_gameplayScreenRuntime;
     GameplayDialogController m_gameplayDialogController;
@@ -765,11 +787,17 @@ private:
     IGameplayWorldRuntime *m_pActiveWorldRuntime = nullptr;
     Mm9LoadedLocationQuestMarkerCache m_mm9QuestMarkerCache;
     uint64_t m_mm9QuestMarkerMapRevision = 1;
+    QuestHandInMarkerCache m_questHandInMarkerCache;
+    // The loaded map's house doors, worked out once for each m_mm9QuestMarkerMapRevision.
+    std::vector<GameplayHouseDoor> m_questMarkerHouseDoors;
+    uint64_t m_questMarkerHouseDoorsMapRevision = 0;
     const GameplayInputFrame *m_pCurrentGameplayInputFrame = nullptr;
     GameplaySharedInputFrameResult m_sharedInputFrameResult = {};
     bool m_sharedWorldInteractionBlockedThisFrame = false;
     // Auto-walk (KeyboardAction::AutoWalk): the party walks forward as if Forward were held.
     bool m_autoWalkActive = false;
+    // The touch screen's Attack button was held last frame (it holds the Attack action, so the party keeps attacking).
+    bool m_hudAttackButtonHeld = false;
     bool m_relativeMouseMotionResetRequested = false;
     std::optional<OutdoorPartyRuntime::Snapshot> m_outdoorPartyState;
     std::optional<OutdoorWorldRuntime::Snapshot> m_currentOutdoorWorldState;
@@ -777,13 +805,19 @@ private:
     std::optional<IndoorSceneRuntime::Snapshot> m_currentIndoorSceneState;
     std::unordered_map<std::string, IndoorSceneRuntime::Snapshot> m_indoorSceneStates;
     uint64_t m_currentMapLayoutIdentity = 0;
+    uint32_t m_currentIndoorPlacedActorCount = 0;
     std::unordered_map<std::string, int32_t> m_namedGlobalVars;
     float m_gameMinutes = 9.0f * 60.0f;
     RulesetSelection m_ruleset;
+    DoomfallOptions m_mapDoomfall;
+    struct StandardRules;
+    std::unique_ptr<StandardRules> m_pStandardRules;
     std::unique_ptr<MawRules> m_pMawRules;
     std::unique_ptr<RoguelikeRules> m_pRoguelikeRules;
     std::function<std::optional<DungeonRunDefinition>(const std::string &)> m_dungeonRunLoader;
     uint64_t m_randomRootSeed = 0;
+    bool m_mapVisitSeedsFromRootSeed = false;
+    uint64_t m_mapVisitCount = 0;
     float m_cameraYawRadians = 0.0f;
     float m_cameraPitchRadians = 0.0f;
     bool m_cameraAnglesValid = false;
@@ -804,5 +838,10 @@ private:
     std::function<void(const std::string &id)> m_cinematicStarted;
     float m_gameSpeed = 1.0f;
     GameplayInputFrame m_cinematicInputFrame = {};
+    // The screen the left button's press began on, and whether the screens see it up until it is let go (another
+    // screen opened under it): GameSession::updateGameplay.
+    std::optional<GameplayHudScreenState> m_leftPressScreen;
+    bool m_leftPressMasked = false;
+    GameplayInputFrame m_screenOwnedInputFrame = {};
 };
 }

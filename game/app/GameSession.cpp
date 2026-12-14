@@ -2,6 +2,8 @@
 #include "game/items/ReagentStacks.h"
 #include "game/StringUtils.h"
 
+#include "engine/Localization.h"
+#include "game/audio/SoundIds.h"
 #include "game/debug/GameplayDebugTrace.h"
 #include "game/events/EvtEnums.h"
 #include "game/events/ISceneEventContext.h"
@@ -20,8 +22,6 @@
 #include "game/party/WorldSpells.h"
 #include "game/rules/RandomStreams.h"
 #include "game/rules/maw/MawRulesFactory.h"
-#include "game/ui/GameplayFormationBuilder.h"
-#include "game/ui/GameplaySoloBarSelector.h"
 #include "game/ui/GameplaySpellTargetingOverlayRenderer.h"
 #include "game/ui/GameplayUiSkin.h"
 
@@ -120,6 +120,7 @@ Party buildConfiguredParty(
     party.setClassMultiplierTable(&data.classMultiplierTable());
     party.setClassSkillTable(&data.classSkillTable());
     party.setTrainerDirectory(&data.trainerDirectory());
+    party.setSummonerPetTable(data.summonerPetTable());
     party.restoreSnapshot(snapshot);
     return party;
 }
@@ -206,6 +207,25 @@ void synchronizeGameplayActiveMemberToReadyMember(
 }
 }
 
+// Every party (including a live map's copy) sees changes immediately through its rules. The shared
+// Standard defaults used by previews and tools stay immutable.
+struct GameSession::StandardRules final : CombatRules
+{
+    explicit StandardRules(const RulesetPreferences &preferences)
+        : m_preferences(preferences)
+        , m_rules(makeStandardGameRules(*this))
+    {
+    }
+
+    bool harmsFriendlyActors() const override
+    {
+        return m_preferences.friendlyFire;
+    }
+
+    const RulesetPreferences &m_preferences;
+    const GameRules m_rules;
+};
+
 GameSession::GameSession()
     : m_gameplayItemService(*this)
     , m_gameplayFxService(*this)
@@ -213,6 +233,7 @@ GameSession::GameSession()
     , m_playerCommands(*this)
     , m_gameplayScreenRuntime(*this)
 {
+    m_pStandardRules = std::make_unique<StandardRules>(m_ruleset.options.preferences);
     m_gameplayUiController.bindExternalState(&m_gameplayScreenState.uiState());
     m_turnBasedCombatRuntime.seedRandom(std::random_device{}());
     // Under the user data root, beside the saves (devdocs/PLAYTHROUGH_STATISTICS_PLAN.md).
@@ -233,6 +254,7 @@ void GameSession::bindDataRepository(const GameDataRepository *pDataRepository)
 {
     m_pDataRepository = pDataRepository;
     m_mm9QuestMarkerCache.clear();
+    m_questHandInMarkerCache.clear();
     ++m_mm9QuestMarkerMapRevision;
     m_gameplayUiRuntime.bindDataRepository(pDataRepository);
     GameMechanics::bindClassMultiplierTable(
@@ -261,6 +283,7 @@ const GameDataRepository &GameSession::data() const
 
 void GameSession::clear()
 {
+    m_playerCommands.dropMissileVolleys();
     m_partyState.reset();
     m_currentSceneKind = SceneKind::Outdoor;
     m_currentMapFileName.clear();
@@ -281,6 +304,7 @@ void GameSession::clear()
     m_mapCinematics.reset();
     m_pActiveWorldRuntime = nullptr;
     m_mm9QuestMarkerCache.clear();
+    m_questHandInMarkerCache.clear();
     ++m_mm9QuestMarkerMapRevision;
     m_pCurrentGameplayInputFrame = nullptr;
     m_sharedInputFrameResult = {};
@@ -292,9 +316,11 @@ void GameSession::clear()
     m_currentIndoorSceneState.reset();
     m_indoorSceneStates.clear();
     m_currentMapLayoutIdentity = 0;
+    m_currentIndoorPlacedActorCount = 0;
     m_namedGlobalVars.clear();
     m_gameMinutes = 9.0f * 60.0f;
     m_ruleset = {};
+    m_mapDoomfall = {};
     m_pMawRules.reset();
     bindGameRules(nullptr);
     m_randomRootSeed = 0;
@@ -334,6 +360,7 @@ void GameSession::setPartyState(const Party &party)
     bindPartyStateCampaign();
     m_partyState->setRules(rulesetGameRules());
     m_partyState->setSoloRun(m_ruleset.options.soloRun);
+    m_partyState->setDoomfall(m_mapDoomfall);
     m_partyState->setStatistics(&m_playthroughStatistics);
 }
 
@@ -343,6 +370,7 @@ void GameSession::setPartyState(Party &&party)
     bindPartyStateCampaign();
     m_partyState->setRules(rulesetGameRules());
     m_partyState->setSoloRun(m_ruleset.options.soloRun);
+    m_partyState->setDoomfall(m_mapDoomfall);
     m_partyState->setStatistics(&m_playthroughStatistics);
 }
 
@@ -486,6 +514,7 @@ PlayerId GameSession::addGuestPlayer(
     pGuest->party.bindCampaign(&m_campaign);
     pGuest->party.setRules(rulesetGameRules());
     pGuest->party.setSoloRun(m_ruleset.options.soloRun);
+    pGuest->party.setDoomfall(m_mapDoomfall);
     pGuest->party.setStatistics(nullptr);
     pGuest->body = body;
     pGuest->timedStatesGameMinutes =
@@ -1097,6 +1126,9 @@ void GameSession::updateGuestPlayers(IGameplayWorldRuntime &worldRuntime, float 
         // As a party's own movement frame does for it: recovery in real time, timed states by the game's clock.
         pGuest->party.setGameMinutes(gameMinutes);
         pGuest->party.updateRecovery(deltaSeconds);
+
+        // The class bars drain in real time only, as the host's own party's (updateClassResources).
+        pGuest->party.updateClassResources(deltaSeconds, !m_turnBasedCombatRuntime.active());
         pGuest->party.advanceTimedStates(std::max(0.0f, gameMinutes - pGuest->timedStatesGameMinutes) * 60.0f);
         pGuest->timedStatesGameMinutes = gameMinutes;
         pGuest->downSeconds = pGuest->party.hasActableMember() ? 0.0f : pGuest->downSeconds + deltaSeconds;
@@ -1186,6 +1218,8 @@ void GameSession::setCurrentMapFileName(const std::string &mapFileName)
     m_currentMapFileName = mapFileName;
     m_mm9QuestMarkerCache.clear();
     ++m_mm9QuestMarkerMapRevision;
+    // A map change or a loaded game: what is left of an Arcane Missiles volley stays behind (not saved).
+    m_playerCommands.dropMissileVolleys();
 }
 
 void GameSession::setCurrentMapFileName(std::string &&mapFileName)
@@ -1193,6 +1227,8 @@ void GameSession::setCurrentMapFileName(std::string &&mapFileName)
     m_currentMapFileName = std::move(mapFileName);
     m_mm9QuestMarkerCache.clear();
     ++m_mm9QuestMarkerMapRevision;
+    // A map change or a loaded game: what is left of an Arcane Missiles volley stays behind (not saved).
+    m_playerCommands.dropMissileVolleys();
 }
 
 const std::string &GameSession::mapInstanceId() const
@@ -1228,6 +1264,7 @@ const RulesetSelection &GameSession::ruleset() const
 void GameSession::setRuleset(const RulesetSelection &ruleset)
 {
     m_ruleset = ruleset;
+    m_mapDoomfall = ruleset.options.doomfall;
     m_pMawRules.reset();
 
     if (ruleset.id == MawRulesetId)
@@ -1270,24 +1307,69 @@ void GameSession::setRuleset(const RulesetSelection &ruleset)
     {
         pGuest->party.setRules(rulesetGameRules());
         pGuest->party.setSoloRun(m_ruleset.options.soloRun);
+        pGuest->party.setDoomfall(m_ruleset.options.doomfall);
     }
 
     if (m_partyState)
     {
         m_partyState->setRules(rulesetGameRules());
         m_partyState->setSoloRun(m_ruleset.options.soloRun);
+        m_partyState->setDoomfall(m_ruleset.options.doomfall);
     }
 
     bindGameRules(rulesetGameRules());
 }
 
+DoomfallOptions GameSession::savedMapDoomfall(const std::string &mapFileName) const
+{
+    const std::string key = toLowerCopy(mapFileName) == toLowerCopy(m_currentMapFileName)
+        ? currentMapStateKey(mapFileName) : mapStateKey(mapFileName);
+    if (const auto it = m_outdoorWorldStates.find(key); it != m_outdoorWorldStates.end())
+    {
+        return it->second.doomfall;
+    }
+    if (const auto it = m_indoorSceneStates.find(key); it != m_indoorSceneStates.end())
+    {
+        return it->second.doomfall;
+    }
+    return m_ruleset.options.doomfall;
+}
+
+void GameSession::setMapDoomfall(const DoomfallOptions &options)
+{
+    m_mapDoomfall = options;
+    if (m_partyState)
+    {
+        m_partyState->setDoomfall(options);
+    }
+    for (const std::unique_ptr<GuestPlayer> &pGuest : m_guestPlayers)
+    {
+        pGuest->party.setDoomfall(options);
+    }
+    if (m_pMawRules && m_pMawRules->options().doomfall != options)
+    {
+        RulesetOptions active = m_ruleset.options;
+        active.doomfall = options;
+        m_pMawRules->setOptions(active);
+    }
+}
+
 void GameSession::setRulesetOptions(const RulesetOptions &options)
 {
+    RulesetOptions active = options;
+    active.doomfall = m_mapDoomfall;
+    RulesetOptions previous = m_ruleset.options;
+    previous.doomfall = m_mapDoomfall;
     m_ruleset.options = options;
+
+    if (active == previous)
+    {
+        return;
+    }
 
     if (m_pMawRules)
     {
-        m_pMawRules->setOptions(options);
+        m_pMawRules->setOptions(active);
     }
 
     if (m_partyState)
@@ -1308,7 +1390,7 @@ const GameRules *GameSession::rulesetGameRules() const
         return &m_pRoguelikeRules->gameRules();
     }
 
-    return m_pMawRules ? &m_pMawRules->gameRules() : nullptr;
+    return m_pMawRules ? &m_pMawRules->gameRules() : &m_pStandardRules->m_rules;
 }
 
 RoguelikeRules *GameSession::roguelikeRules()
@@ -1329,6 +1411,32 @@ void GameSession::setDungeonRunLoader(std::function<std::optional<DungeonRunDefi
 MawRules *GameSession::mawRules()
 {
     return m_pMawRules.get();
+}
+
+void GameSession::updateSummonerPets(IGameplayWorldRuntime &worldRuntime, float deltaSeconds)
+{
+    // A co-op guest's pets' bodies carry its player's number in the host's world.
+    const IPlayerCommandRemote *pRemote = m_playerCommands.remote();
+    std::vector<SummonerPetParty> parties;
+    parties.push_back(SummonerPetParty{
+        .player = pRemote != nullptr ? pRemote->ownPlayer() : LocalPlayer,
+        .pParty = worldRuntime.party(),
+        .body = GameplayPlayerBody{
+            .x = worldRuntime.partyX(),
+            .y = worldRuntime.partyY(),
+            .footZ = worldRuntime.partyFootZ(),
+            .yawRadians = worldRuntime.gameplayCameraYawRadians(),
+            .flying = worldRuntime.partyIsFlyingForEventChecks()}});
+
+    for (const std::unique_ptr<GuestPlayer> &pGuest : m_guestPlayers)
+    {
+        if (!pGuest->loadingMap)
+        {
+            parties.push_back(SummonerPetParty{.player = pGuest->id, .pParty = &pGuest->party, .body = pGuest->body});
+        }
+    }
+
+    m_summonerPetRuntime.update(worldRuntime, parties, deltaSeconds);
 }
 
 void GameSession::updateLentAuras(float deltaSeconds)
@@ -1452,11 +1560,29 @@ void GameSession::setMadnessLedgerFile(const std::filesystem::path &file)
 void GameSession::setRandomRootSeed(uint64_t rootSeed)
 {
     m_randomRootSeed = rootSeed;
+    m_mapVisitCount = 0;
 
     if (m_pMawRules)
     {
         m_pMawRules->setRandomRootSeed(rootSeed, m_partyState ? m_partyState->rulesetState().madnessDeaths : 0);
     }
+}
+
+void GameSession::setMapVisitSeedsFromRootSeed(bool fromRootSeed)
+{
+    m_mapVisitSeedsFromRootSeed = fromRootSeed;
+}
+
+std::optional<uint32_t> GameSession::takeMapVisitSeed(const std::string &mapFileName)
+{
+    if (!m_mapVisitSeedsFromRootSeed)
+    {
+        return std::nullopt;
+    }
+
+    const uint64_t key =
+        randomStreamKey(m_randomRootSeed, RandomDomain::MapVisit, randomNameKey(mapFileName), m_mapVisitCount++);
+    return uint32_t(key ^ (key >> 32));
 }
 
 GameplayUiController &GameSession::gameplayUiController()
@@ -1707,9 +1833,20 @@ void GameSession::bindActiveWorldRuntime(IGameplayWorldRuntime *pWorldRuntime)
 
 Mm9QuestMarkerState GameSession::questMarkerForActor(size_t actorIndex) const
 {
-    return actorIndex <= static_cast<size_t>(std::numeric_limits<uint32_t>::max())
-        ? m_mm9QuestMarkerCache.markerForActor(static_cast<uint32_t>(actorIndex))
-        : Mm9QuestMarkerState::None;
+    if (actorIndex > static_cast<size_t>(std::numeric_limits<uint32_t>::max()))
+    {
+        return Mm9QuestMarkerState::None;
+    }
+
+    const Mm9QuestMarkerState mm9Marker = m_mm9QuestMarkerCache.markerForActor(static_cast<uint32_t>(actorIndex));
+    return mm9Marker != Mm9QuestMarkerState::None
+        ? mm9Marker
+        : m_questHandInMarkerCache.markerForActor(static_cast<uint32_t>(actorIndex));
+}
+
+const std::vector<QuestMarkerDoor> &GameSession::questMarkerDoors() const
+{
+    return m_questHandInMarkerCache.doorMarkers();
 }
 
 const GameplayInputFrame *GameSession::currentGameplayInputFrame() const
@@ -1924,7 +2061,34 @@ void GameSession::updateGameplay(
     // While a cinematic plays the party takes no input: the frame runs on an input with nothing held.
     const bool cinematicPlaying = updateCinematics(rawInput, deltaSeconds);
     m_gameplayScreenRuntime.updateVoiceLines(deltaSeconds, cinematicPlaying);
-    const GameplayInputFrame &input = cinematicPlaying ? m_cinematicInputFrame : rawInput;
+    const GameplayInputFrame &unownedInput = cinematicPlaying ? m_cinematicInputFrame : rawInput;
+    // A press belongs to the screen it began on. When another screen opens under a finger or button still down (a tap
+    // on Rest in the touch menu ring opening the rest screen, a dialogue opening under the finger that tapped its
+    // speaker), the new screen sees the left button up until it is let go: otherwise it takes that press, and its
+    // release, for a click on whatever of its own lies under the finger.
+    const GameplayHudScreenState screen = m_gameplayScreenRuntime.currentHudScreenState();
+    if (unownedInput.leftMouseButton.pressed)
+    {
+        m_leftPressScreen = screen;
+        m_leftPressMasked = false;
+    }
+    else if (m_leftPressScreen && *m_leftPressScreen != screen)
+    {
+        m_leftPressMasked = true;
+    }
+    const bool leftPressMasked = m_leftPressMasked
+        && (unownedInput.leftMouseButton.held || unownedInput.leftMouseButton.released);
+    if (!unownedInput.leftMouseButton.held)
+    {
+        m_leftPressScreen.reset();
+        m_leftPressMasked = false;
+    }
+    if (leftPressMasked)
+    {
+        m_screenOwnedInputFrame = unownedInput;
+        m_screenOwnedInputFrame.leftMouseButton = {};
+    }
+    const GameplayInputFrame &input = leftPressMasked ? m_screenOwnedInputFrame : unownedInput;
 
     if (collectPerformanceDiagnostics)
     {
@@ -2004,11 +2168,7 @@ void GameSession::updateGameplay(
             m_gameplayScreenRuntime.utilitySpellOverlayReadOnly().active
             && m_gameplayScreenRuntime.utilitySpellOverlayReadOnly().mode
                 != GameplayUiController::UtilitySpellOverlayMode::InventoryTarget;
-        const bool isModalOverlayActive =
-            m_gameplayScreenRuntime.readableScrollOverlayReadOnly().active
-            || m_gameplayScreenRuntime.lootSummaryOverlayReadOnly().active
-            || GameplayFormationBuilder::isOpen(m_gameplayScreenRuntime)
-            || GameplaySoloBarSelector::isOpen(m_gameplayScreenRuntime);
+        const bool isModalOverlayActive = m_gameplayScreenRuntime.modalOverlayOpen();
 
         const uint64_t sharedInputBeginTickCount = collectPerformanceDiagnostics ? SDL_GetTicksNS() : 0;
         m_sharedInputFrameResult =
@@ -2055,6 +2215,23 @@ void GameSession::updateGameplay(
             m_overlayInteractionState.gameplayHudAttackRequested = false;
         }
 
+        // The touch screen's Attack button is the Attack key: pressed, it attacks at once; held, it repeats as a held
+        // key does, so a thumb need not tap for every blow. The other thumb keeps moving meanwhile.
+        const bool hudAttackButtonHeld =
+            m_overlayInteractionState.gameplayHudClickLatch
+            && m_overlayInteractionState.gameplayHudPressedTarget.type == GameplayHudPointerTargetType::AttackButton
+            && input.leftMouseButton.held;
+        if (hudAttackButtonHeld)
+        {
+            GameplayButtonInputState &attack = worldInput.actions[keyboardActionIndex(KeyboardAction::Attack)];
+            attack.pressed = attack.pressed || !m_hudAttackButtonHeld;
+            attack.held = true;
+            attack.released = false;
+            // The finger on the button is not a click in the world.
+            worldInput.leftMouseButton = {};
+        }
+        m_hudAttackButtonHeld = hudAttackButtonHeld;
+
         if (m_overlayInteractionState.gameplayHudTriggerRequested)
         {
             pulseGameplayAction(worldInput, KeyboardAction::Trigger);
@@ -2072,7 +2249,8 @@ void GameSession::updateGameplay(
         const bool pendingSpellTargetActive = m_gameplayScreenState.pendingSpellTarget().active;
         const bool gameplayHudPointerBlocksWorldInput =
             gameplayHudPointerActive
-            && (!quickCastHudPointerActive || pendingSpellTargetActive);
+            && (!quickCastHudPointerActive || pendingSpellTargetActive)
+            && !hudAttackButtonHeld;
         const bool rightMouseInspectPauseActive = input.rightMouseButton.held;
         const bool modalWorldInputBlocked =
             m_sharedInputFrameResult.journalInputConsumed
@@ -2200,6 +2378,11 @@ void GameSession::updateGameplay(
             worldMovementDeltaSeconds,
             deltaSeconds);
 
+        if (!gameplayWorldPaused)
+        {
+            updateSummonerPets(*pWorldRuntime, deltaSeconds);
+        }
+
         if (!gameplayWorldPaused && !turnBasedWorldPaused)
         {
             if (collectPerformanceDiagnostics)
@@ -2209,6 +2392,7 @@ void GameSession::updateGameplay(
 
             const uint64_t actorAiBeginTickCount = collectPerformanceDiagnostics ? SDL_GetTicksNS() : 0;
             pWorldRuntime->updateActorAi(deltaSeconds);
+            m_playerCommands.updateMissileVolleys(deltaSeconds);
             // A ruleset's timers (MAW's poison, monster regeneration and auras, solo talents) follow the game clock,
             // which turn-based combat moves once per completed turn (GameplayController); actor AI time is not it.
             const bool turnBased = m_turnBasedCombatRuntime.active();
@@ -2238,6 +2422,9 @@ void GameSession::updateGameplay(
                     pParty->rules().spells.updateAuras(*pParty, deltaSeconds);
                     pParty->rules().skills.updateRegeneration(*pParty, *pWorldRuntime, deltaSeconds);
                 }
+
+                // The class bars drain in real time only (user, 2026-12-11); their per-second limit counts always.
+                pParty->updateClassResources(deltaSeconds, !turnBased);
 
                 pParty->rules().combat.updateCombat(*pParty, *pWorldRuntime, rulesSeconds);
                 pParty->rules().classes.update(*pParty, *pWorldRuntime, rulesSeconds);
@@ -2275,6 +2462,15 @@ void GameSession::updateGameplay(
             m_turnBasedCombatRuntime,
             pWorldRuntime,
             m_turnBasedPendingWorldActions);
+
+        // A Time Stop ends turn-based combat: time stands still for the party to act in real time, not turn by turn
+        // (user, 2026-12-08). The members' turn recovery carries over as when the mode is turned off.
+        if (!gameplayWorldPaused && m_turnBasedCombatRuntime.active() && pWorldRuntime->timeStopSeconds().first > 0.0f)
+        {
+            m_turnBasedCombatRuntime.end(pWorldRuntime->party(), pWorldRuntime);
+            m_gameplayScreenRuntime.playCommonUiSound(SoundId::EndTurnBasedMode);
+            m_gameplayScreenRuntime.setStatusBarEvent(Engine::tr("Realtime mode"));
+        }
 
         if (!gameplayWorldPaused)
         {
@@ -2335,6 +2531,7 @@ void GameSession::updateGameplay(
     }
 
     updateMm9QuestMarkerCache();
+    updateQuestHandInMarkerCache();
 
     if (deltaSeconds > 0.0f && (m_coopSession || !input.rightMouseButton.held))
     {
@@ -2924,6 +3121,86 @@ void GameSession::updateMm9QuestMarkerCache()
         &trainerTables);
 }
 
+void GameSession::updateQuestHandInMarkerCache()
+{
+    Party *pParty = m_pActiveWorldRuntime != nullptr ? m_pActiveWorldRuntime->party() : nullptr;
+    const std::optional<ScriptedEventProgram> *pGlobalProgram =
+        m_pActiveWorldRuntime != nullptr ? m_pActiveWorldRuntime->globalEventProgram() : nullptr;
+    const EventRuntimeState *pEventRuntimeState =
+        m_pActiveWorldRuntime != nullptr ? std::as_const(*m_pActiveWorldRuntime).eventRuntimeState() : nullptr;
+
+    if (m_pDataRepository == nullptr
+        || !m_pDataRepository->isBound()
+        || pParty == nullptr
+        || pGlobalProgram == nullptr
+        || !*pGlobalProgram
+        || pEventRuntimeState == nullptr
+        || !m_gameplayScreenRuntime.settingsSnapshot().questMarkers)
+    {
+        if (m_questHandInMarkerCache.active())
+        {
+            m_questHandInMarkerCache.clear();
+        }
+        return;
+    }
+
+    if (m_questMarkerHouseDoorsMapRevision != m_mm9QuestMarkerMapRevision)
+    {
+        m_questMarkerHouseDoors = m_pActiveWorldRuntime->houseDoors();
+        m_questMarkerHouseDoorsMapRevision = m_mm9QuestMarkerMapRevision;
+    }
+
+    // The placed NPCs the party can talk to; who they are and whether they can talk is part of the stamp.
+    std::vector<QuestMarkerNpcActor> actors;
+    uint64_t stamp = 1469598103934665603ULL;
+    const auto addStampValue = [&stamp](uint64_t value)
+    {
+        stamp ^= value;
+        stamp *= 1099511628211ULL;
+    };
+    addStampValue(pParty->dialogueEligibilityRevision());
+    addStampValue(m_mm9QuestMarkerMapRevision);
+
+    // Placed NPCs are the map's own actors (MapDeltaData::actors, which the runtime's first actors are); only they
+    // get the full actor state.
+    const MapDeltaData *pMapDeltaData = std::as_const(*m_pActiveWorldRuntime).mapDeltaData();
+    const size_t placedActorCount = pMapDeltaData != nullptr
+        ? std::min(pMapDeltaData->actors.size(), m_pActiveWorldRuntime->mapActorCount())
+        : 0;
+
+    for (size_t actorIndex = 0; actorIndex < placedActorCount; ++actorIndex)
+    {
+        GameplayRuntimeActorState state = {};
+
+        if (pMapDeltaData->actors[actorIndex].npcId <= 0
+            || !m_pActiveWorldRuntime->actorRuntimeState(actorIndex, state)
+            || state.npcId <= 0)
+        {
+            continue;
+        }
+
+        const bool interactable = !state.isDead && !state.isInvisible && !state.hostileToParty;
+        addStampValue(actorIndex);
+        addStampValue(interactable ? uint64_t(state.npcId) : 0);
+
+        if (interactable)
+        {
+            actors.push_back({static_cast<uint32_t>(actorIndex), static_cast<uint32_t>(state.npcId)});
+        }
+    }
+
+    const QuestHandInMarkerSources sources = {
+        .pParty = pParty,
+        .pJournalQuestTable = &data().journalQuestTable(),
+        .pNpcDialogTable = &data().npcDialogTable(),
+        .pHouseTable = &data().houseTable(),
+        .pEventRuntimeState = pEventRuntimeState,
+        .pGlobalProgram = pGlobalProgram,
+        .pSceneEventContext = m_pActiveWorldRuntime->sceneEventContext(),
+    };
+    m_questHandInMarkerCache.update(stamp, m_questMarkerHouseDoors, actors, sources);
+}
+
 void GameSession::clearSharedInputFrameResult(bool blockWorldInput)
 {
     m_sharedInputFrameResult = {};
@@ -3424,6 +3701,7 @@ void GameSession::captureOutdoorRuntimeState(
     OutdoorWorldRuntime::Snapshot normalizedWorldSnapshot = worldSnapshot;
     normalizedWorldSnapshot.gameMinutes = m_gameMinutes;
     normalizedWorldSnapshot.mapLayoutIdentity = m_currentMapLayoutIdentity;
+    normalizedWorldSnapshot.doomfall = m_mapDoomfall;
     if (normalizedWorldSnapshot.eventRuntimeState)
     {
         // A kept state names no party: the list is the running map's (EventRuntimeState::coopParties).
@@ -3451,6 +3729,8 @@ void GameSession::captureIndoorRuntimeState(
     IndoorSceneRuntime::Snapshot normalizedSnapshot = snapshot;
     normalizedSnapshot.worldRuntime.gameMinutes = m_gameMinutes;
     normalizedSnapshot.mapLayoutIdentity = m_currentMapLayoutIdentity;
+    normalizedSnapshot.doomfall = m_mapDoomfall;
+    normalizedSnapshot.placedActorCount = m_currentIndoorPlacedActorCount;
     if (normalizedSnapshot.eventRuntimeState)
     {
         normalizedSnapshot.eventRuntimeState->coopParties.clear();
@@ -3461,9 +3741,10 @@ void GameSession::captureIndoorRuntimeState(
     m_indoorSceneStates[currentMapStateKey(mapFileName)] = normalizedSnapshot;
 }
 
-void GameSession::setCurrentMapLayoutIdentity(uint64_t identity)
+void GameSession::setCurrentMapLayoutIdentity(uint64_t identity, uint32_t indoorPlacedActorCount)
 {
     m_currentMapLayoutIdentity = identity;
+    m_currentIndoorPlacedActorCount = indoorPlacedActorCount;
 }
 
 void GameSession::discardMapState(const std::string &mapFileName, bool partyInside)
@@ -3618,6 +3899,7 @@ void GameSession::restoreFromSaveData(const GameSaveData &saveData)
     {
         m_partyState->setStatistics(&m_playthroughStatistics);
         m_partyState->setSoloRun(m_ruleset.options.soloRun);
+        m_partyState->setDoomfall(m_ruleset.options.doomfall);
         migrateBlazenRescueRosterUnlock(*m_partyState);
 
         if (saveData.currentSceneKind == SceneKind::Outdoor && saveData.hasOutdoorRuntimeState)
@@ -3813,6 +4095,7 @@ void GameSession::restoreFromSaveData(const GameSaveData &saveData)
     };
     keyByCanonicalId(m_outdoorWorldStates);
     keyByCanonicalId(m_indoorSceneStates);
+    setMapDoomfall(savedMapDoomfall(m_currentMapFileName));
 
     if (saveData.sourceSaveVersion < SaveVersionMapInstances)
     {

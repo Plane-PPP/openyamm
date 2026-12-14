@@ -3,6 +3,7 @@
 #include "game/gameplay/GuestPartyVelocities.h"
 #include "game/gameplay/ActorBehaviorRuntime.h"
 #include "game/gameplay/ActorInspectPreviewAnimation.h"
+#include "game/gameplay/ArcaneWorldEffects.h"
 #include "game/gameplay/ArmageddonSpell.h"
 #include "game/gameplay/GameplayActorHitFeedback.h"
 #include "game/gameplay/GameplayActorModifiers.h"
@@ -18,9 +19,12 @@
 #include "game/gameplay/GameplayCombatController.h"
 #include "game/gameplay/GameplayProjectileService.h"
 #include "game/gameplay/GameplayRuntimeInterfaces.h"
+#include "game/gameplay/PartyHostileAlert.h"
 #include "game/gameplay/WaitingPlayerViews.h"
 #include "game/gameplay/MonsterDeathExplosion.h"
 #include "game/gameplay/SearchableLootPropRuntime.h"
+#include "game/gameplay/SummonerPetLooks.h"
+#include "game/gameplay/SummonerPetRules.h"
 #include "game/gameplay/WorldItemSpotter.h"
 #include "game/data/ActorNameResolver.h"
 #include "game/maps/ActorModelManifest.h"
@@ -276,6 +280,17 @@ public:
         uint32_t ally = 0;
         // The party member whose spell summoned it, -1 for none (MM8's Summoner field).
         int32_t summonerMemberIndex = -1;
+        // The body of a Summoner's pet (SummonerPetRuntime) and the player whose party it serves; saved, so that a
+        // body the party no longer has is found and removed. Its orders come each frame and are not saved.
+        SummonedPetKind petKind = SummonedPetKind::None;
+        PlayerId petOwnerPlayer = LocalPlayer;
+        PetActorOrders petOrders;
+        // The pet's choice of its last AI step (applySummonerPets): the actor it fights, the Attack command's end.
+        uint32_t petTargetActorId = 0;
+        bool petAttackEnded = false;
+        PetBodyNumbers petNumbers;
+        // Its Ward Ally shield left (not saved: the pet's record keeps it).
+        int petWardHp = 0;
         uint8_t hostilityType = 0;
         uint32_t specialItemId = 0;
         bool proceduralDeathLoot = true;
@@ -372,6 +387,13 @@ public:
         float velocityX = 0.0f;
         float velocityY = 0.0f;
         float velocityZ = 0.0f;
+        // The horizontal velocity is a push's (pushActor) until it stops or its own walk takes over: it carries a
+        // monster that stands its ground, and the physics step keeps a living walker so pushed from drops, water, lava
+        // and the void, as indoors. Not saved.
+        bool pushed = false;
+        // The game time (seconds, two a game minute) before which a critical blow does not interrupt its wind-up
+        // again (interruptActorWindUp). Not saved.
+        double windUpInterruptReadySeconds = 0.0;
         // Horizontal speed the AI's movement asked for before collision; 0 when it did not try to move.
         float intendedSpeed = 0.0f;
         float yawRadians = 0.0f;
@@ -411,6 +433,8 @@ public:
         int fatePower = 0;
         float heroismRemainingSeconds = 0.0f;
         int heroismPower = 0;
+        // Arcane Silence, Mark, Spell Reaver, Cage and the Power Draw flag (GameplayActorSpellEffectState::arcane).
+        GameplayActorArcaneState arcane;
         uint32_t idleDecisionCount = 0;
         uint32_t pursueDecisionCount = 0;
         uint32_t attackDecisionCount = 0;
@@ -664,6 +688,7 @@ public:
         std::vector<FireSpikeTrapState> fireSpikeTraps;
         std::vector<BloodSplatState> bloodSplats;
         ArmageddonState armageddon = {};
+        TimeStopState timeStop = {};
         std::vector<uint8_t> fullyRevealedCells;
         std::vector<uint8_t> partiallyRevealedCells;
         std::vector<uint32_t> faceAttributes;
@@ -673,6 +698,7 @@ public:
         // The map's layout this state belongs to (MapAssetInfo::layoutIdentity), stamped by GameSession when it is
         // captured; 0 in saves before version 160. Entering a map of another layout resets its state.
         uint64_t mapLayoutIdentity = 0;
+        DoomfallOptions doomfall;
         // The number of players the monsters are sized for (MonsterRules::playerHealthFactor).
         uint8_t monsterHealthPlayerCount = 1;
     };
@@ -715,6 +741,9 @@ public:
     // Recomputes hiddenDecorationEntities for this frame's actor movement and returns it.
     const std::vector<bool> &refreshHiddenDecorationEntities();
     void setBolsterMonstersEnabled(bool enabled);
+    // The visit's seed for the next initialize (its chests, encounters and the rolls taken from it): scenarios take it
+    // from the session's root seed (GameSession::takeMapVisitSeed); without one the visit draws its own.
+    void setVisitSeed(std::optional<uint32_t> seed);
     // The NPC tables that name an actor with an NPC id (resolveMapDeltaActorName); set before initialize.
     void setActorNpcNames(const ActorNpcNameTables &npcNames);
     void setPartyCollisionDimensions(float radius, float height);
@@ -754,6 +783,7 @@ public:
     const MergedBolsterMonsterTable *mergedBolsterMonsterTable() const override;
     GameplayWorldPoint chooseBountyHuntSpawnPoint(uint32_t seed) const override;
     bool isIndoorMap() const override;
+    bool reputationTurnsGuards() const override;
     bool isUnderwaterMap() const override;
     bool allowsLloydsBeacon() const override;
     bool allowsTownPortal() const override;
@@ -765,7 +795,7 @@ public:
     void restoreSnapshot(const Snapshot &snapshot);
     void stampLastVisitTime();
     void applyMapReentryReset() override;
-    void refreshRulesetMonsters() override;
+    void refreshRulesetMonsters(uint32_t onlyGroup = 0) override;
     size_t monsterHealthPlayerCount() const override;
     void resizeMonstersForPlayers(size_t playerCount) override;
     void setReplica(bool replica) override
@@ -777,6 +807,7 @@ public:
         return m_replica;
     }
     bool captureReplicaActorPose(size_t actorIndex, ReplicaActorPose &pose) const override;
+    bool applyActorArcaneEffect(size_t actorIndex, const GameplayActorArcaneEffect &effect) override;
     uint64_t replicaActorSignature(size_t actorIndex) const override;
     std::vector<uint8_t> encodeReplicaActor(size_t actorIndex) const override;
     bool applyReplicaActor(size_t actorIndex, std::span<const uint8_t> record) override;
@@ -793,6 +824,7 @@ public:
     void applyReplicaMechanisms(std::unordered_map<uint32_t, RuntimeMechanismState> mechanisms) override;
     std::optional<GameplayPlayerBody> takeActingBodyOrder() override;
     std::vector<std::vector<uint8_t>> takeReplicaWorldCalls() override;
+    void replicaPetOrder(uint8_t command, uint32_t targetActorId, float targetDistance) override;
     void setReplicaDryRun(bool dryRun) override;
     std::vector<ReplicaPositionTrigger> takeReplicaPositionTriggers() override;
     bool executeReplicaPositionTrigger(const ReplicaPositionTrigger &trigger, const GameplayPlayerBody &body) override;
@@ -800,6 +832,9 @@ public:
     void noteReplicaPositionTrigger(const ReplicaPositionTrigger &trigger);
     float currentGameMinutes() const override;
     float gameMinutes() const override;
+    // The clock as the map shows it (weather.yml hold_time, W-1): the sky, the light and currentHour() read it; rest,
+    // buffs, timers and the calendar keep gameMinutes(). Without a hold, gameMinutes().
+    double shownGameMinutes() const;
     int currentHour() const override;
     int currentLocationReputation() const override;
     void setCurrentLocationReputation(int reputation) override;
@@ -837,6 +872,8 @@ public:
     bool actorRuntimeState(size_t actorIndex, GameplayRuntimeActorState &state) const override;
     bool actorStandsOverWater(size_t actorIndex) const override;
     bool actorRulesView(size_t actorIndex, GameplayActorRulesView &view) const override;
+    bool idleActorPose(size_t actorIndex, GameplayIdleActorPose &pose) const override;
+    std::optional<float> nearestHostileDistance() const override;
     GameplayActorHitFeedback &actorHitFeedback() override
     {
         return m_actorHitFeedback;
@@ -881,6 +918,8 @@ public:
         CombatDamageType damageType,
         uint32_t sourcePartyMemberIndex) override;
     const MapActorState *mapActorState(size_t actorIndex) const;
+    // The living monsters an actor brought into the world (a Lobber's pods, a Sower's sprouts: missile_spawn).
+    size_t launchedActorsAlive(size_t sourceActorIndex) const;
     // Where the party aims at a map actor, above its feet (actorTargetHeight).
     float mapActorTargetHeight(const MapActorState &actor) const;
     std::optional<GameplayPartyAttackActorFacts> partyAttackActorFacts(
@@ -958,7 +997,8 @@ public:
         float partyY,
         float partyZ,
         uint32_t sourcePartyMemberIndex = 0,
-        bool critical = false) override;
+        bool critical = false,
+        bool execution = false) override;
     bool applyPartySpellToMapActor(
         size_t actorIndex,
         uint32_t spellId,
@@ -969,7 +1009,8 @@ public:
         float partyY,
         float partyZ,
         uint32_t sourcePartyMemberIndex = 0,
-        bool critical = false);
+        bool critical = false,
+        bool execution = false);
     bool applyDirectSpellImpactToMapActor(
         size_t actorIndex,
         uint32_t spellId,
@@ -978,8 +1019,11 @@ public:
         float partyZ,
         uint32_t sourcePartyMemberIndex,
         const GameplayActorService::DirectSpellImpactResult &impact,
-        bool critical = false);
+        bool critical = false,
+        bool execution = false);
     bool healMapActor(size_t actorIndex, int amount) override;
+    bool killMapActor(size_t actorIndex) override;
+    bool setMapActorHp(size_t actorIndex, int hp) override;
     ActorRulesetFacts *mutableActorRulesetFacts(size_t actorIndex) override;
     bool addActorHitMarks(size_t actorIndex, const ActorHitMarks &marks) override;
     bool resurrectMapActor(size_t actorIndex, int health, bool friendlyToParty);
@@ -1008,7 +1052,8 @@ public:
         float viewZ,
         float viewYawRadians,
         float viewPitchRadians,
-        float viewAspectRatio) const override;
+        float viewAspectRatio,
+        float viewVerticalFovDegrees) const override;
     bool faceMapActorTowardPoint(size_t actorIndex, float targetX, float targetY);
     // The party talks to an actor: it faces the party (faceMapActorTowardPoint) and an MM9 one keeps the facing it
     // turns back to afterwards (ActorMm9State::beginTalk).
@@ -1044,7 +1089,8 @@ public:
     // After a load: dead actors whose corpse loot was never rolled (older saves, map deltas) get it on the first update,
     // once the event state that adds guaranteed items is bound.
     void rollPendingCorpseLoot();
-    // An actor whose HP reached 0: its dying animation, killed event, corpse physics, drops and death blast.
+    // An actor whose HP reached 0: its dying animation, killed event, corpse physics, drops and death blast; held
+    // (only its HP set to 0) while a Time Stop freezes it, until updateTimeStop thaws it.
     void beginOutdoorActorDeath(size_t actorIndex);
     void detonatePendingDeathExplosions();
     bool openMapActorCorpseView(size_t actorIndex);
@@ -1103,6 +1149,12 @@ public:
         uint32_t skillLevel,
         SkillMastery skillMastery,
         std::string &failureText) override;
+    bool tryStartTimeStop(size_t casterMemberIndex, uint32_t skillLevel, std::string &failureText) override;
+    std::pair<float, float> timeStopSeconds() const override;
+    void spawnFingerOfDeathVisual(
+        std::array<float, 3> origin, std::array<float, 3> chest, FingerOfDeathOutcome outcome) override;
+    void spawnSpellAreaVisual(uint32_t spellId, float x, float y, float z, float yawRadians, float scale = 1.0f,
+        float soundSeconds = 0.0f) override;
     bool canActivateWorldHit(
         const GameplayWorldHit &hit,
         GameplayInteractionMethod interactionMethod) const override;
@@ -1149,6 +1201,7 @@ public:
     float partyY() const override;
     float partyFootZ() const override;
     void teleportParty(float x, float y, float footZ) override;
+    void teleportPartyFlying(float x, float y, float footZ) override;
     float partyEyeZ() const override;
     float partyEngagementRange() const override;
     float partyHitReach() const override;
@@ -1157,6 +1210,7 @@ public:
     float gameplayCameraYawRadians() const override;
     float gameplayCameraPitchRadians() const override;
     float gameplayViewAspectRatio() const override;
+    float gameplayViewVerticalFovDegrees() const override;
     bool partyIsAirborneForRest() const override;
     bool partyIsFlyingForEventChecks() const override;
     bool partyIsActivelyFlyingForHud() const override;
@@ -1185,6 +1239,7 @@ public:
         return m_turnBasedActorFacts.mode;
     }
     std::optional<float> eventFloorHeight(float x, float y, std::optional<float> z) const override;
+    std::optional<float> walkerFloorHeight(float x, float y, float z) const override;
     void grantTurnBasedActorAction(size_t actorIndex) override;
     bool turnBasedActorActionGrantPending() const override;
     int turnBasedActorRecoveryTicks(size_t actorIndex) const override;
@@ -1221,6 +1276,7 @@ public:
     bool executeEventHooks(EventRuntimeHookKind kind) override;
     const std::optional<ScriptedEventProgram> *globalEventProgram() const override;
     const std::optional<ScriptedEventProgram> *localEventProgram() const override;
+    std::vector<GameplayHouseDoor> houseDoors() const override;
     const MapDeltaData *mapDeltaData() const override;
     MapDeltaData *mapDeltaData() override;
     bool setFacetBit(uint32_t cogNumber, uint32_t bit, bool isOn) override;
@@ -1253,6 +1309,11 @@ public:
     bool applyPartyAttackMeleeBModelDamage(size_t bModelIndex, int damage) override;
     bool isPartyAttackMeleeBModelTarget(size_t bModelIndex) const override;
     bool isOutdoorDestructibleBModel(size_t bModelIndex) const;
+    // A right-click on a standing destructible with a title (Kore W-9): its title, line and hit points.
+    bool worldObjectInspectState(const GameplayWorldHit &hit, GameplayWorldObjectInspectState &state) const override;
+    // Whether the party stands inside a trigger volume (its box, while it is on). The one place that says so: the
+    // co-op lane's per-party test (CO-111) changes it.
+    bool partyInsideTriggerVolume(const OutdoorTriggerVolume &trigger) const;
     bool fireEventMissile(const EventMissileRequest &request) override;
     bool turnMapActors(std::optional<size_t> actorIndex, uint32_t group, float seconds) override;
     bool wakeMapActors(std::optional<size_t> actorIndex, uint32_t group) override;
@@ -1319,16 +1380,36 @@ public:
         float y,
         float z,
         int32_t summonerMemberIndex) override;
+    std::optional<uint32_t> spawnPetBody(const GameplayPetBodyRequest &request) override;
+    void collectPetBodies(std::vector<GameplayPetBodyState> &bodies) const override;
+    bool updatePetBody(
+        uint32_t actorId,
+        const PetActorOrders &orders,
+        const PetBodyNumbers &numbers,
+        std::optional<int> hp,
+        const PetBodyEffects &effects) override;
+    void showActorSpellBuff(size_t actorIndex, uint32_t spellId) override;
+    void showActorTalentLook(size_t actorIndex, const std::string &talentId) override;
+    bool removePetBody(uint32_t actorId, bool fade = true) override;
+    bool movePetBody(uint32_t actorId, float x, float y, float z) override;
+    std::vector<ReplicaWorldLook> takeReplicaWorldLooks() override;
+    void playReplicaWorldLook(const ReplicaWorldLook &look) override;
+    bool playGuestWorldLook(const ReplicaWorldLook &look) override;
+    const SummonerPetLooks::Counts *petLookCounts() const override;
     bool debugFireActorProjectile(
         size_t actorIndex,
         GameplayActorAttackAbility ability,
         const GameplayWorldPoint &target) override;
     bool debugFireActorProjectileAtParty(size_t actorIndex, GameplayActorAttackAbility ability, int damage) override;
+    bool debugDamageActorUnattributed(size_t actorIndex, int damage) override;
     bool blinkActor(size_t actorIndex) override;
     bool suspendActorShield(size_t actorIndex, float seconds) override;
     bool restoreActorShield(size_t actorIndex) override;
     bool swapActorPlaces(size_t actorIndex, std::optional<size_t> otherActorIndex) override;
-    bool pushActor(size_t actorIndex, float directionX, float directionY, float distance) override;
+    bool pushActor(
+        size_t actorIndex, float directionX, float directionY, float distance, ActorPushStagger stagger) override;
+    std::optional<float> actorPartyMeleeReach(size_t actorIndex) const override;
+    bool interruptActorWindUp(size_t actorIndex, float cooldownSeconds) override;
     bool launchParty(float headingRadians, float horizontalSpeed, float verticalSpeed) override;
     bool liftParty(float height) override;
     bool dashParty(float directionX, float directionY, float distance) override;
@@ -1360,7 +1441,7 @@ public:
     // eye; none: 70 % of its height); pSightChecks (optional) counts the sight lines tested.
     std::optional<float> checkMapActorSpot(size_t actorIndex, float x, float y, float maxHeightChange,
         const std::optional<std::array<float, 3>> &keepSightOf, bool *pBlockedByParty,
-        std::optional<float> eyeBelowTop, int *pSightChecks);
+        std::optional<float> eyeBelowTop, int *pSightChecks, const MonsterEntry *pSpawn = nullptr);
     bool mapKillProgress(MapKillProgress &progress) const override;
     std::vector<size_t> spawnMonsters(const GameplayMonsterSpawnRequest &request) override;
     void bindActorAiTrace(ActorAiTrace *pTrace) override;
@@ -1455,6 +1536,8 @@ public:
         std::optional<ShieldAttackTier> shieldTier;
         ShieldHitModifiers shieldModifiers;
         bool weakerOfPhysicalAndFire = false;
+        int infusionDamage = 0;
+        CombatDamageType infusionType = CombatDamageType::Physical;
         float explosionRadius = 0.0f;
         int blastMinimumDamage = 0;
         int blastMaximumDamage = 0;
@@ -1510,7 +1593,8 @@ private:
         uint32_t sourcePartyMemberIndex,
         std::optional<size_t> targetActorIndex,
         float aimZ,
-        bool weaponHoming = false);
+        bool weaponHoming = false,
+        bool retarget = false);
     GameplayBolsterRuntimeContext monsterRulesContext() const;
     // The ruleset's map-wide choices when the map's monsters are first placed (MAW bosses).
     void placeRulesetMapMonsters();
@@ -1558,6 +1642,21 @@ private:
     // The place round a spawn of its ordinal-th monster (calculateEncounterSpawnPosition), or when its body would stand
     // in a solid there, the first free of its later ring places (ordinal + count, + 2 count, ...); the first place
     // when none of them is free.
+    // An allied actor of the row beside the point (a summon, a pet's body); its index.
+    std::optional<size_t> spawnFriendlyActor(int16_t monsterId, float x, float y, float z, uint32_t ordinal,
+        uint32_t count, float durationSeconds, int32_t summonerMemberIndex);
+    // A living, visible pet body's index.
+    std::optional<size_t> petBodyIndex(uint32_t actorId) const;
+    // A pet body appearing in its summoning circle or fading away where it stands (SummonerPetLooks), with its sound
+    // (none: soundId 0); the guests' games are shown it too, but for a death (each game sees that on the body).
+    void playPetLook(size_t actorIndex, bool appearing, uint32_t soundId, bool death = false);
+    // A look the guests' games show too (takeReplicaWorldLooks), kept while other players play here.
+    void shareReplicaWorldLook(const ReplicaWorldLook &look);
+    // spawnSpellAreaVisual's look in this world, shared with the guests but shownBy (who showed it already).
+    void showSpellAreaVisual(const ReplicaWorldLook &look);
+    // Each frame: a pet's death (its fade and sound) and its ward shown while it holds (SummonerPetLooks::Tracker).
+    void showPetLooks(float deltaSeconds);
+    static void applyPetBodyNumbers(MapActorState &actor, const PetBodyNumbers &numbers);
     bx::Vec3 freeEncounterSpawnPosition(float x, float y, float z, uint16_t spawnRadius,
         const MonsterTable::MonsterStatsEntry &stats, const MonsterEntry *pMonsterEntry, uint32_t ordinal,
         uint32_t count) const;
@@ -1576,6 +1675,9 @@ private:
     bool steerOutdoorHomingProjectile(ProjectileState &projectile, float deltaSeconds, float partyX, float partyY,
         float partyZ);
     bool monsterNeverStaggers(int16_t monsterId) const;
+    void growDoomfallPacks();
+    void appendEncounterActor(MapActorState actor, const MonsterTable::MonsterStatsEntry &stats,
+        const MonsterEntry *pMonsterEntry);
     bool spawnEncounterFromResolvedData(
         int encounterSlot,
         char fixedTier,
@@ -1696,6 +1798,9 @@ private:
     void initializeOutdoorModelMechanismsFromMapData();
     void initializeOutdoorDestructiblesFromMapData();
     void updateOutdoorTriggerVolumes();
+    // The destructibles' destroyed and damaged events and the trigger volumes' events, run at the next world update,
+    // never inside the blow, missile or event that caused them (as indoors).
+    void runPendingDestructibleEvents();
     // evt.MoveActorTo arrivals (EventRuntimeState::pendingActorArrivals): their events, each with its actor.
     void runPendingScriptedActorArrivals();
     void applyOutdoorDestructibleStates(bool playEffects);
@@ -1762,6 +1867,8 @@ private:
     void applyFireSpikeTrapTriggerResult(
         FireSpikeTrapState &trap,
         const GameplayProjectileService::FireSpikeTrapTriggerResult &result);
+    // One creature a trap strikes: its damage, and a Warding Rune's root.
+    void applyFireSpikeTrapHit(FireSpikeTrapState &trap, const GameplayProjectileService::FireSpikeTrapHit &hit);
     int resolveProjectilePartyImpactDamage(const ProjectileState &projectile) const;
     GameplayProjectileService::ProjectileAreaImpactInput buildProjectileAreaImpactInput(
         const ProjectileState &projectile,
@@ -1887,6 +1994,9 @@ private:
     bool m_timerDefinitionsInitialized = false;
     bool m_resetLegacyTimersOnInitialize = false;
     std::vector<MapActorState> m_mapActors;
+    mutable std::vector<HostileDistance> m_hostileDistances;
+    // What the monsters did lately, for the Summoners' pets (applySummonerPets).
+    PetThreatMemory m_petThreatMemory;
     bool m_monsterKilledHooksEnabled = false;
     std::vector<MonsterKilledEvent> m_pendingMonsterKilledEvents;
     // Deaths of exploding monsters, detonated on the next actor update (MonsterDeathExplosion.h).
@@ -2032,6 +2142,7 @@ private:
     std::unordered_map<uint32_t, size_t> m_outdoorDestructibleDefinitionBySourceObject;
     std::unordered_map<size_t, uint32_t> m_outdoorDestructibleSourceObjectByBModel;
     std::unordered_map<uint32_t, bool> m_outdoorTriggerWasInside;
+    std::vector<uint16_t> m_pendingDestructibleEvents;
     std::unordered_map<int16_t, MonsterVisualState> m_monsterVisualsById;
     float m_actorUpdateAccumulatorSeconds = 0.0f;
     float m_mm9FoundPlayerAccumulatorSeconds = 0.0f;
@@ -2050,6 +2161,7 @@ private:
     float m_queuedActorAiPartyY = 0.0f;
     float m_queuedActorAiPartyZ = 0.0f;
     uint32_t m_sessionChestSeed = 0;
+    std::optional<uint32_t> m_visitSeed;
     uint32_t m_nextActorId = 0;
     std::vector<std::optional<CorpseViewState>> m_mapActorCorpseViews;
     // Gold and random item that Telepathy rolled for a living actor; its corpse takes them at death.
@@ -2070,6 +2182,17 @@ private:
     std::vector<BloodSplatState> m_bloodSplats;
     uint64_t m_bloodSplatRevision = 0;
     ArmageddonState m_armageddonState = {};
+    TimeStopState m_timeStopState = {};
+    // Which Arcane holds each monster was in last frame (showArcaneHolds: the ArcaneSpell::HoldCage and HoldRoot bits);
+    // presentation only, not saved.
+    std::vector<uint8_t> m_arcaneHeldActors;
+    // The pets' bodies last frame (showPetLooks); presentation only, not saved.
+    SummonerPetLooks::Tracker m_petLooks;
+    // The Summoners' looks not yet sent to the guests' games (takeReplicaWorldLooks).
+    std::vector<ReplicaWorldLook> m_replicaWorldLooks;
+    // The guests' own looks to show here (playGuestWorldLook), at the next world update: outside the guest's command,
+    // whose sounds this game holds back (its loop must sound here).
+    std::vector<ReplicaWorldLook> m_guestWorldLooks;
     float m_partyCollisionRadius = 37.0f;
     float m_partyCollisionHeight = 192.0f;
 
@@ -2085,7 +2208,8 @@ private:
         float partyX,
         float partyY,
         float partyZ,
-        const std::vector<bool> &activeActorMask) const;
+        const std::vector<bool> &activeActorMask,
+        BackgroundIdleSteps &idle) const;
     // Each patrolling actor's place in its round (MapDeltaActor::patrolPoints); advanced as the AI facts are read, not
     // saved (a load starts the round at its first waypoint).
     mutable std::unordered_map<size_t, size_t> m_actorPatrolIndices;
@@ -2105,8 +2229,16 @@ private:
     void applyOutdoorActorAiFrameResult(
         const ActorAiFrameResult &result,
         const std::vector<bool> &activeActorMask,
-        const GameplayActorAiSystem &actorAiSystem);
+        const GameplayActorAiSystem &actorAiSystem,
+        BackgroundIdleSteps &idle);
     void applyOutdoorActorRequests(const ActorAiFrameResult &result, const std::vector<bool> &activeActorMask);
+    // Monsters the AI or a missile brings into the world (a Lobber's pods, a Sower's sprouts), each remembering its
+    // launcher.
+    void applyActorSpawnRequests(const std::vector<ActorSpawnRequest> &spawnRequests);
+    // The monster a struck missile brings (missile_spawn), while its shooter has fewer than it allows standing.
+    void spawnAtMissileImpact(
+        GameplayProjectileService::ProjectileState &projectile,
+        const GameplayProjectileService::ProjectileFrameResult &frameResult);
     // The reposition modifier's query (ActorMm9Request::reposition): the first of its spots that passes, answered in
     // the actor's ActorMm9WorldFacts (repositionSerial).
     void answerRepositionQuery(size_t actorIndex, const ActorRepositionQuery &query);
@@ -2216,8 +2348,17 @@ private:
     void applyFogDistances(const OutdoorFogDistances &distances, bool foggy);
     void syncAtmosphereStateToMapDelta();
     int weatherDayIndexForMinutes(float gameMinutes) const;
-    void resetDailySpellCounters();
     void updateArmageddon(float deltaSeconds, float partyX, float partyY, float partyZ);
+    // Runs the map's Time Stop and its monsters' freezes down; they all thaw when it ends, and one killed while held
+    // starts dying as it thaws (beginOutdoorActorDeath and its death cry).
+    void updateTimeStop(float deltaSeconds);
+    // A monster a Time Stop holds and that has not started dying: no AI, movement, animation, timers, hit reaction or
+    // sound until it thaws. One killed meanwhile (0 HP) stays standing as it froze, dead to every check by its HP.
+    static bool actorTimeStopped(const MapActorState &actor);
+    // The looks of the Arcane holds: a caged or rooted monster shows its cage or root while it holds
+    // (WorldFxSystem::setActorHoldFx), and the bars break where a cage ended since the last frame, however it ended
+    // (spawnSpellAreaVisual).
+    void showArcaneHolds();
     void spawnArmageddonStrikes(const ArmageddonStep &step, float partyX, float partyY, float partyZ);
     void resolveArmageddonDetonation(float partyX, float partyY, float partyZ);
     void refreshAtmosphereState();

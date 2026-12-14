@@ -8,6 +8,9 @@
 #include "game/gameplay/PartyHostileAlert.h"
 #include "game/party/Party.h"
 #include "game/party/SkillData.h"
+#include "game/party/SpellIds.h"
+#include "game/party/SpellSchool.h"
+#include "game/rules/ClassResources.h"
 #include "game/rules/CombatRules.h"
 #include "game/rules/maw/MawClassSpells.h"
 #include "game/rules/maw/MawCombatFormulas.h"
@@ -192,11 +195,7 @@ double MawClassRules::promotionFactor(const ClassMultiplierEntry &entry) const
 // CLS-5).
 double MawClassRules::healthPerLevel(const ClassMultiplierEntry &entry) const
 {
-    // Austerity: the Shaman line's factor is one lower before the promotions multiply it (shamanAusterityClasses sets
-    // oldHP, zzClasses.lua:84-96; MAW ade59c61).
-    const bool shamanAusterity = m_rules.options().challengeMode == RulesetChallengeMode::Austerity
-        && mawClassLine(entry.className) == "shaman";
-    return std::floor(double(entry.healthPerLevel - (shamanAusterity ? 1 : 0)) * promotionFactor(entry));
+    return std::floor(entry.healthPerLevel * promotionFactor(entry));
 }
 
 double MawClassRules::manaPerLevel(const ClassMultiplierEntry &entry) const
@@ -209,7 +208,7 @@ std::optional<int> MawClassRules::baseMaxHealth(const Character &character, cons
     // The party adds what items and buffs do to the stat effects on top, as with Standard's formula.
     const int endurance = int(character.endurance);
     const auto [bodybuilding, mastery] = skillAndMastery(character, "Bodybuilding");
-    const double health = entry.baseHealth
+    const double health = entry.baseHealth * (m_rules.gameRules().experience.oneHeroChallenge(character) ? 2 : 1)
         + healthPerLevel(entry)
             * (std::max(int(character.level), 1) + mawStatEffect(endurance) + bodybuilding * mastery);
     return std::max(0, int(health));
@@ -227,7 +226,9 @@ std::optional<int> MawClassRules::baseMaxSpellPoints(
     // Dragons' pools are set in Lua: 60 for the Dragon (CL:320-325). Meditation adds no SP of its own: MAW zeroes
     // the engine's skill bonuses (zzMAW-Skills.lua:402-404) and counts it only in Enlightenment's base.
     const int baseMana = entry.className == "Dragon" ? 60 : entry.baseMana;
-    const double mana = baseMana + manaPerLevel(entry) * (std::max(int(character.level), 1) + personalityEffect);
+    const bool doubled = m_rules.gameRules().experience.oneHeroChallenge(character) && manaPerLevel(entry) > 0;
+    const double mana = baseMana * (doubled ? 2 : 1)
+        + manaPerLevel(entry) * (std::max(int(character.level), 1) + personalityEffect);
     return std::max(0, int(mana));
 }
 
@@ -321,11 +322,12 @@ void MawClassRules::applyClassBonuses(Character &member) const
     {
         member.magicalBonuses.maxSpellPoints = 0;
     }
-    else if (knightOrTroll)
+    else if (knightOrTroll || classResourceOf(member) != nullptr)
     {
         // The Knight and Troll classes and their promotions have no mana at all: no item, potion or fountain gives
         // them spell points (the user, 2026-11-13). No race and no other class is affected. Their base is 0
-        // (baseMaxSpellPoints), so the bonuses cancel to a maximum of 0.
+        // (baseMaxSpellPoints), so the bonuses cancel to a maximum of 0. So for a class whose bar replaces spell points
+        // (ClassResources.h: the Barbarian, the Jarl; not the Marksman, who keeps MAW's spell points for Mana Shield).
         member.magicalBonuses.maxSpellPoints = -(member.maxSpellPoints + member.permanentBonuses.maxSpellPoints);
         member.spellPoints = std::min(member.spellPoints, 0);
     }
@@ -481,7 +483,7 @@ void MawClassRules::update(Party &party, const IGameplayWorldRuntime &world, flo
 
             for (const uint32_t spellId : member.knownSpellIds)
             {
-                if (spellId >= 100)
+                if (spellTierSlot(spellId) >= 100)
                 {
                     spells.insert(spellId);
                 }
@@ -505,7 +507,7 @@ void MawClassRules::update(Party &party, const IGameplayWorldRuntime &world, flo
 
             for (const uint32_t spellId : member.knownSpellIds)
             {
-                if (spellId > 44)
+                if (spellTierSlot(spellId) > 44)
                 {
                     spells.insert(spellId);
                 }
@@ -711,6 +713,15 @@ void MawClassRules::updatePromotions(Party &party) const
         }
     }
 
+    // A layer's class line is promoted by the quests of the kind it follows (the Summoner's 21 by the Sorcerer's 14).
+    for (const auto &[layerKind, lineKind] : pClasses->promotionLines())
+    {
+        if (const auto found = worlds.find(lineKind); found != worlds.end())
+        {
+            worlds[layerKind] = found->second;
+        }
+    }
+
     const bool worldsChanged = worlds != m_rules.promotionWorldsByKind();
     m_rules.setPromotionWorlds(worlds);
 
@@ -724,7 +735,8 @@ void MawClassRules::updatePromotions(Party &party) const
             continue;
         }
 
-        const auto promotion = m_rules.promotionData().kinds.find(pClass->classKind);
+        const auto promotion = m_rules.promotionData().kinds.find(
+            pClasses->promotionLineKind(pClass->classKind).value_or(pClass->classKind));
         uint32_t step = pClass->promotionStep;
 
         if (worlds.contains(pClass->classKind) && step < 2)
@@ -793,8 +805,8 @@ MawSpellstrikeDivisor mawSpellstrikeDivisor(
 {
     static constexpr std::array<const char *, 9> WeaponSkills = {
         "Staff", "Sword", "Dagger", "Axe", "Spear", "Bow", "Mace", "Blaster", "Unarmed"};
-    static constexpr std::array<const char *, 9> MagicSchools = {"FireMagic", "AirMagic", "WaterMagic", "EarthMagic",
-        "SpiritMagic", "MindMagic", "BodyMagic", "LightMagic", "DarkMagic"};
+    static constexpr std::array<const char *, 10> MagicSchools = {"FireMagic", "AirMagic", "WaterMagic",
+        "EarthMagic", "SpiritMagic", "MindMagic", "BodyMagic", "LightMagic", "DarkMagic", "ArcaneMagic"};
     // masteryOf: the trained mastery, or the asked one for the asked skill.
     const auto masteryOf = [&](const char *pSkill)
     {
@@ -839,13 +851,13 @@ double mawShamanSchoolReference(const MawRules &rules, const Character &shaman)
 {
     // estimateSkill of the character's own level (pl.LevelBase), at least 1 (Formulas.shamanSchoolReference).
     const double level = std::max(double(shaman.level), 1.0);
-    return MawShamanAusterity.reference * std::max(rules.model(1).skill(level), 1.0);
+    return 0.64 * std::max(rules.model(1).skill(level), 1.0);
 }
 
 double mawShamanSchoolFactor(const MawRules &rules, const Character &shaman, const char *pSchool)
 {
     const double ratio = schoolSkill(shaman, pSchool).first / mawShamanSchoolReference(rules, shaman);
-    return ratio * ratio;
+    return std::pow(ratio, 1.25);
 }
 
 double mawClassMeleeFlatDamage(const MawRules &rules, const Character &character)
@@ -855,18 +867,18 @@ double mawClassMeleeFlatDamage(const MawRules &rules, const Character &character
     if (line == "seraphim")
     {
         const auto [mind, mastery] = schoolSkill(character, "MindMagic");
-        return mind * (mastery + 1) / 2;
+        return mind * (mastery + 2);
     }
 
-    if (line == "shaman" && !mawShamanAusterity(rules, character))
+    if (line == "shaman")
     {
         const auto [earth, mastery] = schoolSkill(character, "EarthMagic");
-        return earth * mastery / 2;
+        return mawShamanAusterity(rules, character) ? earth * earth / 7 : earth * (mastery + 1);
     }
 
     if (line == "death_knight")
     {
-        static constexpr std::array<double, 4> PerPoint = {0.5, 0.75, 1, 1};
+        static constexpr std::array<double, 4> PerPoint = {1.5, 2, 2.5, 3};
         const MawBalanceModel &model = rules.model(1);
         double flat = 0;
 
@@ -882,7 +894,8 @@ double mawClassMeleeFlatDamage(const MawRules &rules, const Character &character
     if (line == "assassin")
     {
         const auto [assassination, mastery] = schoolSkill(character, "EarthMagic");
-        return assassination * (1 + mastery);
+        static constexpr std::array<double, 5> Damage = {0, 4, 6, 9, 12};
+        return assassination * Damage[size_t(std::clamp(int(mastery), 0, 4))];
     }
 
     return 0;
@@ -892,12 +905,8 @@ double mawClassMeleeMultiplier(const MawRules &rules, const Character &character
 {
     if (mawClassLine(character.className) == "shaman")
     {
-        // Spirit, then Austerity's Earth, each a further step over the damage before it (applyDamageMultipliers).
-        const double spirit = 1 + schoolSkill(character, "SpiritMagic").first / 100;
-        const double earth = mawShamanAusterity(rules, character)
-            ? 1 + MawShamanAusterity.earth * mawShamanSchoolFactor(rules, character, "EarthMagic")
-            : 1;
-        return spirit * earth;
+        const double spirit = schoolSkill(character, "SpiritMagic").first;
+        return 1 + (mawShamanAusterity(rules, character) ? std::pow(spirit, 1.25) : spirit) / 100;
     }
 
     return 1;
@@ -928,7 +937,9 @@ MawClassDefense mawClassDefense(const MawRules &rules, const Character &characte
 
     if (line == "shaman")
     {
-        defense.physicalCutSkill = defense.magicCutSkill = schoolSkill(character, "AirMagic").first;
+        const double air = schoolSkill(character, "AirMagic").first;
+        defense.physicalCutSkill = defense.magicCutSkill =
+            mawShamanAusterity(rules, character) ? std::pow(air, 1.25) / 1.2 : air;
     }
     else if (line == "death_knight")
     {
@@ -942,17 +953,14 @@ MawClassDefense mawClassDefense(const MawRules &rules, const Character &characte
 
     if (flatSkill > 0 && character.health > 0)
     {
-        const double level = std::max(1.0, rules.state().totalLevel());
         MawBalanceModel &model = rules.model(std::max(partyCount, 1));
-        const double expectedSkill = std::max(model.skill(level), 1.0);
+        const bool austerityShaman = mawShamanAusterity(rules, character);
+        const double level = austerityShaman ? character.level : model.levelAtSkill(flatSkill);
         const double averageTaken = (model.physicalDamageTaken(level + 1) + model.magicDamageTaken(level + 1)) / 2;
-        // An Austerity Shaman's Water: a quarter of an average hit at the party's level at R, growing with (s/R)^2
-        // (shamanWaterFlat, zzMaw-Stats.lua:746-764).
-        defense.flatReduction = line == "shaman" && mawShamanAusterity(rules, character)
-            ? mawRound(model.monsterDamage(level + 1) * averageTaken * MawShamanAusterity.water
-                  * mawShamanSchoolFactor(rules, character, "WaterMagic"))
-            : mawRound(model.monsterDamage(level + 1) * flatSkill / expectedSkill * averageTaken / 2
-                  * std::pow(0.99, expectedSkill));
+        const double share = austerityShaman ? 0.4 * mawShamanSchoolFactor(rules, character, "WaterMagic")
+            : line == "shaman" ? 0.25 / (1 + 0.01 * model.skill(level))
+                               : 0.25;
+        defense.flatReduction = mawRound(model.monsterDamage(level + 1) * averageTaken * share);
     }
 
     return defense;
@@ -1074,8 +1082,7 @@ MawAscension mawAscension(const Character &caster, MawAscensionUse use)
 
 MawAscension mawAscension(const MawRules &rules, const Character &caster, MawAscensionUse use)
 {
-    // Austerity: "Damage spells get no Ascension" for the Shaman; MAW's roll reads the Learning skill with its item
-    // bonuses, as for every class (zzMaw-Spells.lua:2136-2156, 2848-2852; MAW ade59c61).
+    // Austerity Shamans use trained Ascension for damage and its mana cost.
     if (use == MawAscensionUse::Damage && mawShamanAusterity(rules, caster))
     {
         const CharacterSkill *pLearning = caster.findSkill("Learning");
@@ -1114,7 +1121,9 @@ bool mawFocusSpell(uint32_t spellId)
 {
     constexpr uint32_t MassDistortion = 44;
     constexpr uint32_t Resurrection = 55;
-    return spellId >= 1 && spellId <= 99 && spellId != MassDistortion && spellId != Resurrection;
+    const bool schoolSpell = (spellId >= 1 && spellTierSlot(spellId) <= 99)
+        || spellIdInRange(spellId, SpellId::ArcaneMagicArrow, SpellId::ArcaneTimeStop) || isSummoningSpell(spellId);
+    return schoolSpell && spellId != MassDistortion && spellId != Resurrection;
 }
 
 bool mawFocusedCast(const MawRules &rules, const Character &caster, uint32_t spellId)
@@ -1324,6 +1333,17 @@ std::optional<float> MawClassRules::unstuckLift(double gameMinutes) const
     return m_rules.takeUnstuck(gameMinutes) ? std::optional<float>(UnstuckLift) : std::nullopt;
 }
 
+bool MawClassRules::hasUnstuck() const
+{
+    return true;
+}
+
+bool MawClassRules::talentsActive() const
+{
+    // MAW's solo talents run in every MAW solo run (soloTalentsActive).
+    return m_rules.options().soloRun;
+}
+
 std::optional<FollowerHireRefusal> MawClassRules::followerHireRefusal(uint32_t houseId) const
 {
     constexpr std::array<uint32_t, 2> HiringHouses = {1466, 1486};
@@ -1343,17 +1363,36 @@ std::optional<FollowerHireRefusal> MawClassRules::paidHirelingRefusal() const
     return followerHireRefusal(0);
 }
 
-std::vector<uint32_t> MawClassRules::mercenaryClassKinds(uint32_t continentId, std::vector<uint32_t>) const
+std::vector<uint32_t> MawClassRules::mercenaryClassKinds(uint32_t continentId, std::vector<uint32_t> offeredKinds) const
 {
     // Class kinds of class_extra.txt: 16 Peasant, 17 Seraphim, 18 Death Knight, 19 Shaman, 20 Elementalist.
+    std::vector<uint32_t> kinds;
+
     switch (continentId)
     {
         case 1:
-            return {2, 3, 4, 6, 7, 12, 13, 15, 16};
+            kinds = {2, 3, 4, 6, 7, 12, 13, 15, 16};
+            break;
         case 2:
-            return {1, 2, 5, 6, 8, 9, 10, 11, 14, 16};
+            kinds = {1, 2, 5, 6, 8, 9, 10, 11, 14, 16};
+            break;
         default:
-            return {1, 2, 5, 6, 9, 14, 16, 17, 18, 19, 20};
+            kinds = {1, 2, 5, 6, 9, 14, 16, 17, 18, 19, 20};
+            break;
     }
+
+    // The layers' class lines (the Summoner, the Barbarian, the Jarl, the Marksman) where the continent offers them,
+    // as Standard's mercenaries (devdocs/plans/ADVANCED_CLASSES_IMPLEMENTATION.md, "MAW mercenaries").
+    const std::map<uint32_t, uint32_t> &layerLines = registeredClassPromotionLines();
+
+    for (uint32_t kind : offeredKinds)
+    {
+        if (layerLines.contains(kind) && std::find(kinds.begin(), kinds.end(), kind) == kinds.end())
+        {
+            kinds.push_back(kind);
+        }
+    }
+
+    return kinds;
 }
 }

@@ -39,6 +39,7 @@
 # of MM6-MM8 loot and the undead spells.
 # sounds (family, tier or boss): a set in worlds/xeen/audio/sounds.txt, <set>_attack, _death, _wince, _fidget into the
 # descriptor's four sound columns (devdocs/xeen/AUDIO.md table (a)); without it the borrowed descriptor's sounds stay.
+#   Or a mapping {attack, death, wince, fidget} of single sounds, the world's or the engine's (engine sounds.txt).
 # Resistance values: imm, base (the level base), +N (base + N), 2x+20 (twice the base plus 20), or a number.
 # Bosses add: id, hp_x (3 unless given), modifiers (modifiers.yml entries), look (which tier's look they borrow) and
 # picture (the descriptor name, where two bosses share a display name; else "Xeen <name>").
@@ -369,6 +370,8 @@ families:
     sprites: BArcher
     # N1 (xn-archer, 2026-12-01): the Xeen Evil Archer (X43) as its own model; B/C wear a hood and a long cape (attachments, xeen_archer_claude)
     model: worlds/xeen/models/xeen_archer.glb
+    # a man's voice for the male body (2026-12-10, Discord): MM7's male archer, the MM6 thief's fidget (no archer one)
+    sounds: {attack: archer-male_attk, death: archer-male_die, wince: archer-male_wince, fidget: 163thiefa_fidget}
     where: X2 north bank camps
     tiers:
       A: {name: Evil Archer, level: 8, skin: xarch_a, missile: Arrow, resist: {air: +20}}
@@ -1422,7 +1425,7 @@ families:
       - {sounds: xeen_lordxeen, key: lord_xeen, id: 11634, name: Lord Xeen, level: 85, look: C, hp_x: 2.25,
          model: worlds/xeen/models/xeen_demon.glb, skin: xdem_lx,
          spell: [Dragon Breath, M, 14, 25], modifiers: [never_staggers],
-         note: "XD-19 (M35); harmed only by the Xeen Slayer Sword 12500: map damage hook, E11 (D-47)"}
+         note: "XD-19 (M35) blocks damage until the Xeen Slayer Sword marks him (U-23)."}
 
   cloud_dragons:
     block: 11640

@@ -2,12 +2,14 @@
 #include "game/gameplay/TurnBasedCombatRuntime.h"
 #include "game/ui/GameplaySoloHud.h"
 #include "game/ui/GameplayBuffHud.h"
+#include "game/ui/GameplayClassInfoHeader.h"
 #include "engine/Localization.h"
 #include "game/ui/GameplayHudOverlaySupport.h"
 #include "game/ui/GameplayBattleOrders.h"
 
 #include "game/gameplay/GameMechanics.h"
 #include "game/gameplay/GameplayInputFrame.h"
+#include "game/gameplay/SummoningSpellCasts.h"
 #include "game/items/InventoryBags.h"
 #include "game/items/QuickItemSlots.h"
 #include "game/items/ItemRuntime.h"
@@ -17,12 +19,16 @@
 #include "game/party/SkillData.h"
 #include "game/party/SpellSchool.h"
 #include "game/party/WorldSpells.h"
+#include "game/rules/ClassAbilities.h"
+#include "game/rules/ClassResources.h"
+#include "game/rules/ClassWeapons.h"
 #include "game/rules/GameRules.h"
 #include "game/rules/SoloTalents.h"
 #include "game/tables/ItemTable.h"
 #include "game/ui/GameplayHudCommon.h"
 #include "game/ui/GameplayJournalAuras.h"
 #include "game/ui/GameplayMapProgressBar.h"
+#include "game/ui/GameplayPetHud.h"
 #include "game/ui/GameplayPortraitGems.h"
 #include "game/ui/GameplayUiSkin.h"
 #include "game/ui/InventoryBagOverview.h"
@@ -802,8 +808,13 @@ bool GameplayHudOverlaySupport::tryPopulateItemInspectOverlayFromSoloBar(
     }
     else
     {
-        // The swap key shows the bow, as its icon does; the attack key the main hand's weapon.
-        const EquipmentSlot slot = bar->slot.id == ActionBarWeaponSwapId ? EquipmentSlot::Bow : EquipmentSlot::MainHand;
+        // The swap key shows the bow, as its icon does; the attack key the main hand's weapon, or with none the bow
+        // it shoots.
+        EquipmentSlot slot = bar->slot.id == ActionBarWeaponSwapId ? EquipmentSlot::Bow : EquipmentSlot::MainHand;
+        if (slot == EquipmentSlot::MainHand && !pParty->equippedItem(memberIndex, slot))
+        {
+            slot = EquipmentSlot::Bow;
+        }
         const std::optional<InventoryItem> item = pParty->equippedItem(memberIndex, slot);
 
         if (!item)
@@ -901,6 +912,18 @@ void GameplayHudOverlaySupport::updateCharacterInspectOverlay(
         return;
     }
 
+    // The name and class at the top of the page: the class view (GameplayClassInfoView.h).
+    if (GameplayClassInfoHeader::showsClassView(context.characterScreenReadOnly().page, true, mouseX, mouseY,
+            [&context, width, height](const std::string &layoutId)
+            {
+                return context.resolveHudLayoutElement(layoutId, width, height, 0, 0);
+            }))
+    {
+        overlay.active = true;
+        overlay.classInfo = true;
+        return;
+    }
+
     if (context.characterScreenReadOnly().page == GameplayUiController::CharacterPage::Stats)
     {
         const bool powerRows = gameRulesFor(context.partyReadOnly()).skills.compactStatPowerRows();
@@ -955,6 +978,20 @@ void GameplayHudOverlaySupport::updateCharacterInspectOverlay(
             const std::optional<CharacterStatRowText> relabelled = pStatParty != nullptr
                 ? gameRulesFor(pStatParty).skills.statRowText(*pStatParty, *pCharacter, row.pStatName)
                 : std::nullopt;
+
+            // A class whose bar replaces spell points (ClassResources.h) explains the bar on the SP row.
+            if (const ClassResourceDefinition *pClassBar = std::string_view(row.pStatName) == "SpellPoints"
+                    ? classResourceOf(*pCharacter) : nullptr)
+            {
+                overlay.active = true;
+                overlay.title = Engine::localize(pClassBar->name);
+                overlay.body = ClassResources::tooltip(*pCharacter);
+                overlay.sourceX = rowRect.x;
+                overlay.sourceY = rowRect.y;
+                overlay.sourceWidth = rowRect.width;
+                overlay.sourceHeight = rowRect.height;
+                return;
+            }
 
             if ((pEntry == nullptr || pEntry->description.empty()) && !(relabelled && !relabelled->popupTitle.empty()))
             {
@@ -1157,6 +1194,15 @@ void GameplayHudOverlaySupport::updateCharacterInspectOverlay(
                     overlay.body += "\n\n" + GameMechanics::lethalStrikeBaseChanceText(*pCharacter, russian);
                 }
 
+                // The class's shot passives (the Marksman's) under its shooting skills.
+                if (row.canonicalName == "Bow" || row.canonicalName == "Blaster")
+                {
+                    if (const std::string passives = ClassWeapons::shotPassivesTooltip(*pCharacter); !passives.empty())
+                    {
+                        overlay.body += overlay.body.empty() ? passives : "\n\n" + passives;
+                    }
+                }
+
                 const SkillRules *popupSkillRules =
                     context.partyReadOnly() != nullptr ? &gameRulesFor(context.partyReadOnly()).skills : nullptr;
                 overlay.normal.text = Engine::tr("Normal: {effect}", {{"effect", normalDescription}});
@@ -1287,8 +1333,8 @@ void GameplayHudOverlaySupport::updateBuffInspectOverlay(
             }
         }
     }
-    // The map progress bar's popup, on hover.
-    if (!overlay.active)
+    // The map progress bar's popup, on hover (not over the loot summary its tab's tap opened).
+    if (!overlay.active && !context.lootSummaryOverlayReadOnly().active)
     {
         if (const std::optional<GameplayMapProgressBar::Popup> popup =
                 GameplayMapProgressBar::popupAt(context, width, height, pInput->pointerX, pInput->pointerY))
@@ -1445,6 +1491,16 @@ void GameplayHudOverlaySupport::updateBuffInspectOverlay(
         anchor(bar->rect);
         return;
     }
+    // A bar key that holds a pet order: the order, what it does, its own key.
+    if (const std::optional<GameplaySoloHud::BarInspectHit> bar = GameplaySoloHud::barInspectAt(context, width, height);
+        bar && bar->slot.kind == ActionBarSlotKind::PetCommand && bar->slot.id < ActionBarPetOrderCount)
+    {
+        overlay.title = Engine::tr("Pets: {order}", {{"order", GameplayPetHud::orderName(bar->slot.id,
+            GameplayPetHud::aggressiveStance(context.partyReadOnly()))}});
+        overlay.body = GameplayPetHud::orderTooltip(context, bar->slot.id);
+        anchor(bar->rect);
+        return;
+    }
     // A solo HUD draws no hero or skull panel: its tiles (above) stand for them.
     for (GameplayBuffPresentation panel : {GameplayBuffPresentation::Hero, GameplayBuffPresentation::Skull})
     {
@@ -1453,8 +1509,8 @@ void GameplayHudOverlaySupport::updateBuffInspectOverlay(
             break;
         }
         const std::optional<GameplayResolvedHudLayoutElement> rect =
-            context.resolveHudLayoutElement(gameplayBuffPanelLayoutId(panel), width, height, 0, 0);
-        if (!rect || !GameplayHudCommon::isPointerInsideResolvedElement(*rect, pInput->pointerX, pInput->pointerY))
+            gameplayBuffMedallionAt(context, *pParty, panel, width, height, pInput->pointerX, pInput->pointerY);
+        if (!rect)
         {
             continue;
         }
@@ -1471,10 +1527,6 @@ void GameplayHudOverlaySupport::updateBuffInspectOverlay(
                     {"duration",
                         formatBuffDuration(*pParty, buff.spellId, buff.remainingSeconds, formatRemainingDuration)}}));
             }
-        }
-        if (overlay.body.empty())
-        {
-            overlay.body = Engine::tr("No active buffs");
         }
         if (journalHasAuraPanel(context))
         {
@@ -1608,6 +1660,15 @@ void GameplayHudOverlaySupport::updateCharacterDetailOverlay(
     overlay.hitPointsText = std::to_string(summary.health.current) + " / " + std::to_string(summary.health.maximum);
     overlay.spellPointsText =
         std::to_string(summary.spellPoints.current) + " / " + std::to_string(summary.spellPoints.maximum);
+    overlay.spellPointsLabel.clear();
+
+    // A class whose bar replaces spell points (ClassResources.h) shows the bar on that row.
+    if (const ClassResourceDefinition *pClassBar = classResourceOf(*pCharacter))
+    {
+        overlay.spellPointsLabel = Engine::localize(pClassBar->name);
+        overlay.spellPointsText =
+            std::to_string(int(pCharacter->classResource)) + " / " + std::to_string(int(pClassBar->maximum));
+    }
 
     if (memberIndex)
     {
@@ -1660,6 +1721,40 @@ void GameplayHudOverlaySupport::updateCharacterDetailOverlay(
 
         if (const Character *pMember = party.member(*memberIndex))
         {
+            // The class abilities running on the member (ClassAbilities.h): blows or spins left, or seconds.
+            for (const ClassAbilities::RunningAbility &running : ClassAbilities::runningAbilities(*pMember))
+            {
+                const SpellEntry *pSpell = context.spellTable() != nullptr
+                    ? context.spellTable()->findById(int(running.spellId)) : nullptr;
+
+                if (pSpell == nullptr)
+                {
+                    continue;
+                }
+
+                const ClassAbilityDefinition *pAbility = classAbility(running.spellId);
+                GameplayUiController::CharacterDetailOverlayState::ActiveSpellLine line = {};
+                line.name = Engine::localize(partySpellName(context.partyReadOnly(), *pMember, *pSpell), "spell");
+                line.duration = running.count == 0 ? formatCharacterDetailDuration(running.seconds)
+                    : pAbility != nullptr && pAbility->effect == ClassAbilityEffect::Whirlwind
+                        ? Engine::trn("{count} spin", "{count} spins", uint64_t(running.count),
+                            {{"count", int64_t(running.count)}})
+                        : Engine::trn("{count} blow", "{count} blows", uint64_t(running.count),
+                            {{"count", int64_t(running.count)}});
+                overlay.activeSpells.push_back(std::move(line));
+            }
+
+            // Enrage (ClassResources::enrage, a spend of the class bar): its per cent on the blows and its seconds.
+            if (const ClassAbilityState &abilities = pMember->classAbilities;
+                abilities.enrageSeconds > 0.0f && abilities.enragePercent > 0.0f)
+            {
+                GameplayUiController::CharacterDetailOverlayState::ActiveSpellLine line = {};
+                line.name = Engine::tr("Enraged: +{percent}% damage",
+                    {{"percent", int(std::lround(abilities.enragePercent))}});
+                line.duration = formatCharacterDetailDuration(abilities.enrageSeconds);
+                overlay.activeSpells.push_back(std::move(line));
+            }
+
             for (const GameplayPotionEffectLine &potion : gameplayPotionEffectLines(*pMember, context.spellTable()))
             {
                 GameplayUiController::CharacterDetailOverlayState::ActiveSpellLine line = {};
@@ -1746,8 +1841,7 @@ void GameplayHudOverlaySupport::updateSpellInspectOverlay(
 
             for (const SpellbookSkinSpell &spell : pSkinPage->spells)
             {
-                if (root && spell.spellId >= pDefinition->firstSpellId
-                    && spell.spellId < pDefinition->firstSpellId + pDefinition->spellCount
+                if (root && findSpellbookSchoolUiDefinitionForSpellId(spell.spellId) == pDefinition
                     && context.activeMemberKnowsSpell(spell.spellId)
                     && GameplayHudCommon::isPointerInsideResolvedElement(
                         spellbookSkinScreenRect(*root, spell.rect), mouseX, mouseY))
@@ -1759,17 +1853,17 @@ void GameplayHudOverlaySupport::updateSpellInspectOverlay(
             return std::nullopt;
         }
 
-        for (uint32_t spellOffset = 0; spellOffset < pDefinition->spellCount; ++spellOffset)
+        for (const uint32_t slot : pDefinition->spellIds)
         {
-            const uint32_t spellId = pDefinition->firstSpellId + spellOffset;
+            const uint32_t spellId = spellbookPlaceSpellId(slot,
+                [&context](uint32_t spell) { return context.activeMemberKnowsSpell(spell); });
 
             if (!context.activeMemberKnowsSpell(spellId))
             {
                 continue;
             }
 
-            const uint32_t spellOrdinal = spellOffset + 1;
-            const std::string layoutId = spellbookSpellLayoutId(context.spellbookReadOnly().school, spellOrdinal);
+            const std::string layoutId = spellbookSpellLayoutIdForSpell(spellId);
             const GameplayScreenRuntime::HudLayoutElement *pLayout = context.findHudLayoutElement(layoutId);
 
             if (pLayout == nullptr)
@@ -1842,6 +1936,17 @@ void GameplayHudOverlaySupport::updateSpellInspectOverlay(
         ? int(*casterManaCost)
         : std::max(0, spellInspectManaCostForMastery(*pSpellEntry, casterMastery));
     overlay.hasManaCost = true;
+    overlay.costLabel.clear();
+    overlay.costText.clear();
+
+    // A class ability costs its bar, never SP.
+    if (const ClassResourceDefinition *pClassBar = pActiveMember != nullptr ? classResourceOf(*pActiveMember) : nullptr;
+        pClassBar != nullptr && classAbility(spellId) != nullptr)
+    {
+        overlay.costLabel = Engine::localize(pClassBar->name);
+        overlay.costText = ClassAbilities::costText(*pActiveMember, spellId);
+    }
+
     const SpellTooltipText text = pActiveMember != nullptr
         ? partySpellTooltip(*pParty, *pActiveMember, *pSpellEntry)
         : SpellTooltipText {pSpellEntry->name, pSpellEntry->description,
@@ -1881,6 +1986,17 @@ void GameplayHudOverlaySupport::updateSpellInspectOverlay(
             : std::nullopt)
     {
         overlay.damage = spellInspectDamageLine(*damage, mapPercent);
+    }
+    // A Summoning spell's numbers for the caster (its creature, ward, heal, ...) in the damage line's place.
+    else if (pActiveMember != nullptr && context.monsterTable() != nullptr)
+    {
+        const std::string summoning = summoningSpellPreview(
+            *pParty, pParty->activeMemberIndex(), spellId, *context.monsterTable());
+
+        if (!summoning.empty())
+        {
+            overlay.damage = std::string(SpellInspectGoldColorCode) + summoning + SpellInspectResetColorCode;
+        }
     }
 
     overlay.sourceX = sourceRect.x;
@@ -1974,6 +2090,28 @@ bool GameplayHudOverlaySupport::showsCraftPreview(GameplayScreenRuntime &context
 
     const GameplayInputFrame *pInput = context.currentGameplayInputFrame();
     return mode == "always" || (pInput != nullptr && pInput->action(KeyboardAction::ShowCraftableStats).held);
+}
+
+void GameplayHudOverlaySupport::renderContrabandMark(
+    GameplayScreenRuntime &context, float right, float top, float cellSize)
+{
+    // A no-entry sign in the corner of the item's cells, independent of the icon's transparent padding.
+    GameplayUiRuntime &ui = context.gameplayUiRuntime();
+    const auto rim = ui.ensureSolidHudTextureLoaded("__contraband_rim", 0xff10121bu);
+    const auto red = ui.ensureSolidHudTextureLoaded("__contraband_red", 0xff3026dau);
+    const auto ivory = ui.ensureSolidHudTextureLoaded("__contraband_bar", 0xffd5efffu);
+    if (!rim || !red || !ivory)
+    {
+        return;
+    }
+
+    const float size = std::round(cellSize * 0.44f);
+    const float inset = std::max(1.0f, std::round(size * 0.08f));
+    const float x = std::round(right) - size - inset;
+    const float y = std::round(top) + inset;
+    ui.submitHudTexturedEllipse(rim->textureHandle, x, y, size, size);
+    ui.submitHudTexturedEllipse(red->textureHandle, x + inset, y + inset, size - 2 * inset, size - 2 * inset);
+    context.submitHudTexturedQuad(*ivory, x + size * 0.21f, y + size * 0.4f, size * 0.58f, size * 0.2f);
 }
 
 void GameplayHudOverlaySupport::renderItemRarityGlow(
@@ -2450,6 +2588,157 @@ std::optional<GameplayHudOverlaySupport::InventoryCell> GameplayHudOverlaySuppor
     return InventoryCell{pCharacter->rulesetState.currentBag,
         uint8_t(std::clamp(int((x - grid->x) / cellWidth), 0, Character::InventoryWidth - 1)),
         uint8_t(std::clamp(int((y - grid->y) / cellHeight), 0, Character::InventoryHeight - 1))};
+}
+
+void GameplayHudOverlaySupport::addRenderedGamepadTargets(
+    const GameplayScreenRuntime &context, const GameplayInputFrame &input)
+{
+    if (input.pGamepadTargets == nullptr || input.screenWidth <= 0 || input.screenHeight <= 0
+        || context.currentHudScreenState() != context.renderedInspectableHudScreenState())
+    {
+        return;
+    }
+
+    // A drop area as big as a panel (the paperdoll, a whole grid) is no button to step to.
+    const float largestArea = 0.15f * float(input.screenWidth) * float(input.screenHeight);
+
+    for (const GameplayRenderedGamepadButton &button : context.gameplayUiRuntime().renderedGamepadButtons())
+    {
+        if (button.width * button.height <= largestArea)
+        {
+            input.addGamepadTarget(button.x, button.y, button.width, button.height);
+        }
+    }
+
+    const std::vector<GameplayRenderedInspectableHudItem> &items = context.renderedInspectableHudItems();
+
+    for (size_t index = 0; index < items.size(); ++index)
+    {
+        const GameplayRenderedInspectableHudItem &item = items[index];
+
+        if (!item.gamepadTarget || item.width <= 0.0f || item.height <= 0.0f)
+        {
+            continue;
+        }
+
+        const auto answers = [&context, &items, &item, index](float x, float y)
+        {
+            if (!item.wholeAreaHits && !context.isOpaqueHudPixelAtPoint(item, x, y))
+            {
+                return false;
+            }
+
+            for (size_t above = index + 1; above < items.size(); ++above)
+            {
+                const GameplayRenderedInspectableHudItem &other = items[above];
+
+                if (other.gamepadTarget && x >= other.x && x < other.x + other.width && y >= other.y
+                    && y < other.y + other.height
+                    && (other.wholeAreaHits || context.isOpaqueHudPixelAtPoint(other, x, y)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+
+        const float centerX = item.x + item.width * 0.5f;
+        const float centerY = item.y + item.height * 0.5f;
+        std::optional<std::array<float, 2>> point;
+
+        if (answers(centerX, centerY))
+        {
+            point = std::array<float, 2>{centerX, centerY};
+        }
+        else
+        {
+            constexpr int Steps = 9;
+            float bestDistance = 0.0f;
+
+            for (int row = 0; row < Steps; ++row)
+            {
+                for (int column = 0; column < Steps; ++column)
+                {
+                    const float x = item.x + item.width * (float(column) + 0.5f) / float(Steps);
+                    const float y = item.y + item.height * (float(row) + 0.5f) / float(Steps);
+                    const float distance = (x - centerX) * (x - centerX) + (y - centerY) * (y - centerY);
+
+                    if ((!point || distance < bestDistance) && answers(x, y))
+                    {
+                        point = std::array<float, 2>{x, y};
+                        bestDistance = distance;
+                    }
+                }
+            }
+        }
+
+        if (point)
+        {
+            input.addGamepadTarget((*point)[0] - 1.0f, (*point)[1] - 1.0f, 2.0f, 2.0f);
+        }
+    }
+}
+
+void GameplayHudOverlaySupport::addGamepadCellTargets(
+    const GameplayInputFrame &input, float x, float y, float width, float height, int columns, int rows)
+{
+    if (input.pGamepadTargets == nullptr || columns <= 0 || rows <= 0 || width <= 0.0f || height <= 0.0f)
+    {
+        return;
+    }
+
+    const float cellWidth = width / float(columns);
+    const float cellHeight = height / float(rows);
+
+    for (int row = 0; row < rows; ++row)
+    {
+        for (int column = 0; column < columns; ++column)
+        {
+            input.addGamepadTarget(x + float(column) * cellWidth, y + float(row) * cellHeight, cellWidth, cellHeight);
+        }
+    }
+}
+
+void GameplayHudOverlaySupport::addGamepadCellTargets(
+    const GameplayInputFrame &input, const InventoryBagOverview::Slot &slot)
+{
+    addGamepadCellTargets(input, slot.x, slot.y, slot.width, slot.height, slot.columns, slot.rows);
+}
+
+void GameplayHudOverlaySupport::addNestedInventoryGamepadCells(
+    const GameplayScreenRuntime &context, const GameplayInputFrame &input, int width, int height)
+{
+    const Party *pParty = context.partyReadOnly();
+    const Character *pCharacter = pParty != nullptr ? pParty->activeMember() : nullptr;
+    const std::optional<GameplayResolvedHudLayoutElement> grid =
+        context.resolveInventoryNestedOverlayGridArea(width, height);
+
+    if (input.pGamepadTargets == nullptr || pCharacter == nullptr || !grid)
+    {
+        return;
+    }
+
+    if (const std::optional<ItemPouch> pouch = nestedPouchShown(context))
+    {
+        addGamepadCellTargets(input, pouchSlot(context, context.inventoryNestedOverlay().pouch, *pouch, *grid));
+        return;
+    }
+
+    if (shopBagOverviewActive(context))
+    {
+        const int firstBag = InventoryBagOverview::firstBag(*pCharacter);
+
+        for (int bag = firstBag; bag < firstBag + InventoryBagOverview::Bags; ++bag)
+        {
+            addGamepadCellTargets(input, InventoryBagOverview::slot(*grid, bag));
+        }
+
+        return;
+    }
+
+    addGamepadCellTargets(
+        input, grid->x, grid->y, grid->width, grid->height, Character::InventoryWidth, Character::InventoryHeight);
 }
 
 std::optional<ItemSearch::Query> GameplayHudOverlaySupport::inventorySearchQuery(const GameplayScreenRuntime &context)

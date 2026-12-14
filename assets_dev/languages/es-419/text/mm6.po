@@ -7,12 +7,11 @@ msgstr ""
 "Language: es-419\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-# Latin American Spanish (MM678 Merge Redone translation), review
 #: assets_dev/worlds/mm6/events/Global_mm6_mmmerge.lua:318
 msgid ""
-"Your party has already completed this quest. Eligible companions are promoted to "
+"Your party has already completed this quest. Eligible companions are promoted to {class}."
 msgstr ""
-"Su grupo ya ha completado esta misión. Los compañeros que cumplen los requisitos son ascendidos a "
+"Su grupo ya ha completado esta misión. Los compañeros que cumplen los requisitos son ascendidos a {class}."
 
 # Latin American Spanish (MM678 Merge Redone translation), review
 #: assets_dev/worlds/mm6/events/Global_mm6_mmmerge.lua:369
@@ -22,6 +21,27 @@ msgid ""
 msgstr ""
 "Aunque su ascenso a sumos sacerdotes fue de una rapidez casi indecorosa, en todos mis años jamás he visto sumos sacerdotes mejores.\n"
 "Les estoy agradecido por todo lo que han hecho por mí y por Enroth."
+
+# machine translation (Claude), review
+#: assets_dev/worlds/mm6/events/Global_mm6_mmmerge.lua:390
+msgid "Hmm..."
+msgstr "Hmm..."
+
+# machine translation (Claude), review
+#: assets_dev/worlds/mm6/events/Global_mm6_mmmerge.lua:431
+msgid ""
+"My favorite wine is the stuff they give you for winning at the circus."
+msgstr "Mi vino favorito es el que dan como premio en el circo."
+
+# machine translation (Claude), review
+#: assets_dev/worlds/mm6/events/Global_mm6_mmmerge.lua:450
+msgid "Hurray!"
+msgstr "¡Hurra!"
+
+# machine translation (Claude), review
+#: assets_dev/worlds/mm6/events/Global_mm6_mmmerge.lua:470
+msgid "Excellent specimen!"
+msgstr "¡Excelente ejemplar!"
 
 # imported from the Latin American Spanish of the MM678 Merge Redone translation (LocSP revised)
 #: assets_dev/worlds/mm6/events/common/mm6_common.lua:348 assets_dev/worlds/mm6/events/maps/outc2.lua:219
@@ -459,11 +479,6 @@ msgstr ""
 #: assets_dev/worlds/mm6/events/maps/pyramid_mmmerge.lua:85
 msgid "Answer?  "
 msgstr "¿Respuesta?  "
-
-# imported from SP (MMMerge localization)
-#: assets_dev/worlds/mm6/events/maps/6d08.lua:422
-msgid "dark"
-msgstr "oscuro"
 
 # imported from the Latin American Spanish of the MM678 Merge Redone translation (LocSP revised)
 #: assets_dev/worlds/mm6/events/maps/6d08.lua:435
@@ -1444,7 +1459,7 @@ msgstr "¡Piérdanse!"
 msgid ""
 "\"The Guardian of Kriegspire proclaims, 'For 50,000 gold, the secret will be revealed!'\""
 msgstr ""
-"\"El Guardián de Kriegspire proclama: '¡Por 50.000 monedas les revelaré el secreto!'\""
+"\"El Guardián de Kriegspire proclama: '¡Por 50000 monedas les revelaré el secreto!'\""
 
 # imported from SP (MMMerge localization)
 #: assets_dev/worlds/mm6/events/maps/cd3.lua:127 assets_dev/worlds/mm6/events/maps/cd3.lua:249 assets_dev/worlds/mm6/events/maps/cd3_mmmerge.lua:30
@@ -1461,8 +1476,7 @@ msgstr "Curador de Kriegspire"
 #: assets_dev/worlds/mm6/events/maps/cd3.lua:248 assets_dev/worlds/mm6/events/maps/cd3_mmmerge.lua:59
 msgid ""
 "\"The Curator of Kriegspire proclaims, 'For 10,000 gold you shall be healed.'\""
-msgstr ""
-"\"El Curador de Kriegspire proclama: 'Por 10.000 monedas los sanaré'\""
+msgstr "\"El Curador de Kriegspire proclama: 'Por 10000 monedas los sanaré'\""
 
 # imported from SP (MMMerge localization)
 #: assets_dev/worlds/mm6/events/maps/hive.lua:125
@@ -1510,7 +1524,7 @@ msgstr "¡Advertencia! ¡Sistema de drenaje activado!"
 msgid "Insert Memory module to activate Melian."
 msgstr "Insertar el módulo de memoria para activar Melian"
 
-# machine translation (Claude), review
+# imported from xeen-es-pr49.po
 #: assets_dev/worlds/mm6/events/maps/oracle.lua:278 assets_dev/worlds/mm6/events/maps/oracle.lua:28 assets_dev/worlds/mm6/events/maps/oracle.lua:308
 #: assets_dev/worlds/mm6/events/maps/oracle.lua:34
 msgid "Panel"
@@ -1587,7 +1601,7 @@ msgstr "Beber de la fuente"
 msgid "+50 Seven Statistic temporary."
 msgstr "+50 temporal a las siete estadísticas"
 
-# machine translation (Claude), review
+# imported from xeen-es-pr49.po
 #: assets_dev/worlds/mm6/events/maps/outa1.lua:68 assets_dev/worlds/mm6/events/maps/outa1.lua:80 assets_dev/worlds/mm6/events/maps/outb1.lua:300
 #: assets_dev/worlds/mm6/events/maps/outb1.lua:312 assets_dev/worlds/mm6/events/maps/outb3.lua:202 assets_dev/worlds/mm6/events/maps/outb3.lua:231
 #: assets_dev/worlds/mm6/events/maps/outc3.lua:720 assets_dev/worlds/mm6/events/maps/outc3.lua:749 assets_dev/worlds/mm6/events/maps/outd2.lua:732
@@ -1754,15 +1768,15 @@ msgid ""
 msgstr ""
 "La superficie del obelisco está caliente al tacto. Un mensaje aparece a la vista cuando retiran la mano:                                                                                                                                                            aa_to_e_Nt_ay;ae"
 
-# imported from the Latin American Spanish of the MM678 Merge Redone translation (LocSP revised)
+# Latin American Spanish, quality review in context (Claude), review
 #: assets_dev/worlds/mm6/events/maps/outb2.lua:854
 msgid "+10 Magic permanent"
-msgstr "+10 Resistencia a la Tierra permanente"
+msgstr "+10 Resistencia a la Magia permanente"
 
-# imported from the Latin American Spanish of the MM678 Merge Redone translation (LocSP revised)
+# Latin American Spanish, quality review in context (Claude), review
 #: assets_dev/worlds/mm6/events/maps/outb2.lua:859
 msgid "+3 Magic permanent"
-msgstr "+3 Resistencia a la Tierra permanente"
+msgstr "+3 Resistencia a la Magia permanente"
 
 # machine translation (Claude), review
 #: assets_dev/worlds/mm6/events/maps/outb2_1.lua:3
@@ -2213,10 +2227,10 @@ msgid ""
 msgstr ""
 "La superficie del obelisco está caliente al tacto. Un mensaje aparece a la vista cuando retiran la mano:                                                                                                                                                            dn_eaq_oSjrigáe_"
 
-# machine translation (Claude, the status message without its full stop), review
+# Latin American Spanish, quality review in context (Claude), review
 #: assets_dev/worlds/mm6/events/maps/oute2.lua:71
 msgid "+10 Spell points restored"
-msgstr "+10 puntos de hechizo restaurados"
+msgstr "+10 Puntos de Hechizo restaurados"
 
 # imported from the Latin American Spanish of the MM678 Merge Redone translation (LocSP revised)
 #: assets_dev/worlds/mm6/events/maps/oute2.lua:72
@@ -2305,7 +2319,7 @@ msgstr ""
 msgid "New Sorpigal guard hostility fixup"
 msgstr "Corrección de hostilidad de los guardias de Nuevo Sorpigal"
 
-# machine translation (Claude), review
+# imported from xeen-es-pr49.po
 #: assets_dev/worlds/mm6/events/maps/oute3_mmmerge.lua:41 assets_dev/worlds/mm6/events/maps/oute3_mmmerge.lua:43
 msgid "Dimensional Travel"
 msgstr "Viaje Dimensional"
@@ -3126,11 +3140,17 @@ msgid "Desk"
 msgstr "Escritorio"
 
 # machine translation (Claude), review
-#: assets_dev/worlds/mm6/world.yml:17
+#: assets_dev/worlds/mm6/world.yml:25
 msgid ""
 "The Kreegan Hive lies in ruins and the demons who preyed on Enroth are broken. The kingdom of the Ironfists can heal at last, and its people will long remember the heroes who walked into the heart of the Hive and returned."
 msgstr ""
 "La Colmena de los Kreegan yace en ruinas y los demonios que hacían presa en Enroth han sido derrotados. El reino de los Ironfist puede sanar por fin, y su pueblo recordará durante mucho tiempo a los héroes que se adentraron en el corazón de la Colmena y regresaron."
+
+# Latin American Spanish (MM678 Merge Redone translation), review
+#~ msgid ""
+#~ "Your party has already completed this quest. Eligible companions are promoted to "
+#~ msgstr ""
+#~ "Su grupo ya ha completado esta misión. Los compañeros que cumplen los requisitos son ascendidos a "
 
 # machine translation (Claude), review
 #~ msgid "Nicolai Kidnap"

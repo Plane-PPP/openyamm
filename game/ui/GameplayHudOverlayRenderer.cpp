@@ -479,6 +479,14 @@ void GameplayHudOverlayRenderer::renderChestPanel(GameplayScreenRuntime &view, i
             GameplayHudOverlaySupport::renderReagentQuantity(view, item.item,
                 itemRect.x, itemRect.y, itemRect.width, itemRect.height, gridMetrics.scale);
 
+            if (item.item.stolen)
+            {
+                GameplayHudOverlaySupport::renderContrabandMark(view,
+                    gridMetrics.x + float(item.gridX + item.width) * gridMetrics.cellWidth,
+                    gridMetrics.y + float(item.gridY) * gridMetrics.cellHeight,
+                    std::min(gridMetrics.cellWidth, gridMetrics.cellHeight));
+            }
+
             if (pItemDefinition->itemId == 0)
             {
                 continue;
@@ -685,6 +693,12 @@ void GameplayHudOverlayRenderer::renderInventoryNestedOverlay(
                 view.submitHudTexturedQuad(renderedTexture, itemRect.x, itemRect.y, itemRect.width, itemRect.height);
                 GameplayHudOverlaySupport::renderReagentQuantity(view, item,
                     itemRect.x, itemRect.y, itemRect.width, itemRect.height, gridMetrics.scale);
+
+                if (item.stolen)
+                {
+                    GameplayHudOverlaySupport::renderContrabandMark(view, cellsX + cellsWidth, cellsY,
+                        std::min(gridMetrics.cellWidth, gridMetrics.cellHeight));
+                }
 
                 if (picked)
                 {

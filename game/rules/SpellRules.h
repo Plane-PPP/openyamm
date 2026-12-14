@@ -55,6 +55,9 @@ struct CrowdControlCast
     // A monster with the boss modifier: its world's diminishing-returns history, which Standard's rules hold it by
     // (MAW's durations, bossCrowdControlSeconds); null for every other monster. MAW keeps its own.
     CrowdControlDiminishingReturns *pBossHistory = nullptr;
+    // The world's diminishing-returns history for every monster, which Standard's rules hold the Arcane spells by
+    // (Silence, Cage: ArcaneSpell::standardCrowdControl); null where the caller keeps none.
+    CrowdControlDiminishingReturns *pHistory = nullptr;
 };
 
 // Further monsters a single-target spell takes near the one it struck.
@@ -112,11 +115,12 @@ public:
     virtual std::optional<AuraCastResult> castAura(Party &party, size_t casterIndex, uint32_t spellId) const;
     // The further monsters a single-target monster spell takes near its target (MAW's Shrinking Ray). Standard: none.
     virtual SpellSplash spellSplash(uint32_t spellId, SkillMastery mastery) const;
-    // Whether no crowd control holds the monster, so a splash passes it over (MAW's Unstoppable bosses). Standard: no.
+    // Crowd control skips Unstoppable bosses under either ruleset, including in a splash.
     virtual bool ignoresCrowdControl(const ActorRulesetFacts &target) const;
     // A buff from a scroll, a map event, a temple or a hireling. True when the rules dealt with it and the engine's
     // buff is not applied (MAW: a fixed aura, or nothing for a hireling's). Standard: false.
     virtual bool castSourceBuff(Party &party, uint32_t spellId, BuffSource source) const;
+    virtual bool immolationRequiresSight() const;
     // One tick of a damaging party aura on a monster (Immolation), before its resistance; nothing keeps the engine's
     // roll from the buff's skill.
     virtual std::optional<int> auraDamage(const Party &party, uint32_t spellId) const;
@@ -167,6 +171,17 @@ public:
     // Standard's resistance roll and durations, except on a boss-modifier monster (CrowdControlCast::pBossHistory),
     // which Standard holds by MAW's durations and diminishing returns.
     virtual std::optional<float> crowdControlSeconds(const CrowdControlCast &cast) const;
+    // A hold a class ability lays (Thunderclap's stun; ClassAbilities.h), `seconds` from its data, in the
+    // diminishing-returns group. Standard: whole, half on a monster that ignores crowd control (none do), no history.
+    // MAW: its diminishing returns, a boss or an Unstoppable monster half.
+    virtual float classAbilityHoldSeconds(const CrowdControlCast &cast, float seconds, int group) const;
+    // Whether a critical blow may interrupt the monster's wind-up (the Jarl's knockback, ClassWeapons.h), and the
+    // game seconds the world then keeps it from another: Standard at most once per `standardCooldownSeconds` per
+    // monster (the world's cooldown); MAW through group 3's diminishing returns, `mawSeconds` recorded whole and
+    // refused once the monster spent any shortening share of the window held (no cooldown of the world's). Nothing:
+    // refused. A boss is never interrupted: the caller asks only for others.
+    virtual std::optional<float> classAbilityInterruptCooldown(
+        const CrowdControlCast &cast, float standardCooldownSeconds, float mawSeconds) const;
     // The spellbook's R key: ends every buff the party holds and returns the status line (MAW: every aura is
     // released). Standard: nothing, the key does nothing.
     virtual std::optional<std::string> removeAllBuffs(Party &party) const;
@@ -197,6 +212,9 @@ public:
     // Whether Protection from Magic's charges also add to every resistance. Standard: yes; MAW: no, its charges are
     // only a count (SPL-3).
     virtual bool protectionFromMagicRaisesResistances() const;
+    // The most spell points the first Power Draw on a spellcasting monster returns, for a cast of this cost.
+    // Standard: 30; MAW: twice the cost (ArcaneSpellRules.h).
+    virtual int powerDrawRefundCap(int manaCost) const;
     // Whether a Fire Spike cast with the caster's limit of spikes out removes their oldest spike to make room.
     // Standard: no, the cast is refused (MM8-Rel 0x426668); MAW: yes, in every mode (zzzzzzMaw_SpellTweaks.lua, MAW
     // b5ddffc0).
@@ -208,7 +226,8 @@ const SpellRules &standardSpellRules();
 // The crowd-control duration the party's rules give a party member's spell on a map actor (SpellRules::
 // crowdControlSeconds), from what the worlds know of the actor; nothing for Standard's, and nothing (no diminishing
 // returns recorded) for Turn Undead or Control Undead on a living monster (SPL-10). pBossHistory: the world's history
-// for a monster with the boss modifier (null for the others).
+// for a monster with the boss modifier (null for the others); pHistory: the world's history for every monster
+// (CrowdControlCast::pHistory).
 std::optional<float> partyCrowdControlSeconds(
     const Party *pParty,
     uint32_t casterIndex,
@@ -222,5 +241,6 @@ std::optional<float> partyCrowdControlSeconds(
     const std::string &mapName,
     size_t actorIndex,
     double gameMinutes,
-    CrowdControlDiminishingReturns *pBossHistory = nullptr);
+    CrowdControlDiminishingReturns *pBossHistory = nullptr,
+    CrowdControlDiminishingReturns *pHistory = nullptr);
 }

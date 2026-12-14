@@ -4,6 +4,7 @@
 #include "game/gameplay/GameplayRuntimeInterfaces.h"
 #include "game/gameplay/Mm9ActorRules.h"
 #include "game/party/SkillData.h"
+#include "game/rules/ArcaneSpellRules.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -14,6 +15,7 @@ namespace OpenYAMM::Game
 {
 class MonsterTable;
 class SpellTable;
+struct EventRuntimeState;
 
 class GameplayActorService
 {
@@ -150,6 +152,15 @@ public:
         bool defaultHostileToParty) const;
     // Whether any of the actor's spell effects still counts down.
     static bool hasRunningSpellEffectTimer(const GameplayActorSpellEffectState &state);
+    static bool hasRunningArcaneTimer(const GameplayActorArcaneState &state);
+    // What the actor's Arcane Mark and Spell Reaver add to a party spell or missile that strikes it.
+    static ArcaneHitModifiers arcaneHitModifiers(const GameplayActorArcaneState &state);
+    // Lays an Arcane effect (IGameplayWorldRuntime::applyActorArcaneEffect) on the actor's state: a mark replaces the
+    // old one's percent and keeps the longer time, a reaver's time is never shortened (at Master it also ends the
+    // actor's buffs). True when the effect holds.
+    static bool applyArcaneEffect(GameplayActorSpellEffectState &state, const GameplayActorArcaneEffect &effect);
+    // Ends the actor's own buffs (Day of Protection to Heroism), leaving its debuffs.
+    static void clearSpellBuffs(GameplayActorSpellEffectState &state);
 
     bool isPartyControlledActor(GameplayActorControlMode controlMode) const;
     // pRelationOverrides: the map's evt.SetMonsterRelation rows, which replace the faction relation (as for targets).
@@ -223,6 +234,26 @@ public:
         return 0x8000u | (group & 0x7FFFu);
     }
 
+    // The unused group-zero selector stores a guard group's full enemy group id in the saved relation map.
+    static uint32_t guardEnemyGroupKey(uint32_t guardGroup)
+    {
+        return relationOverrideKey(relationGroupSide(guardGroup), relationGroupSide(0));
+    }
+
+    static uint32_t guardEnemyGroup(
+        const std::unordered_map<uint32_t, int32_t> &relations, uint32_t group)
+    {
+        if (group == 0 || group > 0x7FFF || relations.empty())
+        {
+            return 0;
+        }
+        const auto order = relations.find(guardEnemyGroupKey(group));
+        return order == relations.end() ? 0 : uint32_t(order->second);
+    }
+
+    static int actorAttackLevel(const EventRuntimeState *pEvents, uint32_t group, uint32_t targetGroup,
+        int baseLevel, int resolvedLevel);
+
     bool clearSpellEffects(
         GameplayActorSpellEffectState &state,
         bool defaultHostileToParty) const;
@@ -243,6 +274,10 @@ private:
         const GameplayActorTargetPolicyState &actor,
         const GameplayActorTargetPolicyState &target,
         bool strikesBack) const;
+    // A Summoner's pet on either side: it stands with the party (resolveTargetPolicy).
+    GameplayActorTargetPolicyResult resolvePetTargetPolicy(
+        const GameplayActorTargetPolicyState &actor,
+        const GameplayActorTargetPolicyState &target) const;
     const MonsterTable *m_pMonsterTable = nullptr;
     const SpellTable *m_pSpellTable = nullptr;
     float m_partyEngagementRange = MaximumPartyEngagementRange;

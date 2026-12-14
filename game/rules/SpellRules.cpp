@@ -2,6 +2,8 @@
 
 #include "game/party/Party.h"
 #include "game/party/SpellIds.h"
+#include "game/rules/ArcaneSpellRules.h"
+#include "game/rules/BossAffixes.h"
 #include "game/rules/CrowdControlDiminishing.h"
 #include "game/rules/GameRules.h"
 #include "game/tables/SpellTable.h"
@@ -92,12 +94,17 @@ SpellSplash SpellRules::spellSplash(uint32_t, SkillMastery) const
     return {};
 }
 
-bool SpellRules::ignoresCrowdControl(const ActorRulesetFacts &) const
+bool SpellRules::ignoresCrowdControl(const ActorRulesetFacts &target) const
+{
+    return mawIgnoresCrowdControl(target);
+}
+
+bool SpellRules::castSourceBuff(Party &, uint32_t, BuffSource) const
 {
     return false;
 }
 
-bool SpellRules::castSourceBuff(Party &, uint32_t, BuffSource) const
+bool SpellRules::immolationRequiresSight() const
 {
     return false;
 }
@@ -207,6 +214,11 @@ SpellTooltipText SpellRules::spellTooltip(const Party &, const Character &caster
 
 std::optional<float> SpellRules::crowdControlSeconds(const CrowdControlCast &cast) const
 {
+    if (cast.pTargetFacts != nullptr && ignoresCrowdControl(*cast.pTargetFacts))
+    {
+        return 0.0f;
+    }
+
     // A boss-modifier monster: MAW's durations and diminishing returns.
     if (cast.pBossHistory != nullptr)
     {
@@ -214,7 +226,36 @@ std::optional<float> SpellRules::crowdControlSeconds(const CrowdControlCast &cas
         return bossCrowdControlSeconds(cast, rng);
     }
 
+    // The Arcane spells' Standard holds, through diminishing returns where the world keeps a history.
+    if (const std::optional<ArcaneSpell::CrowdControl> arcane =
+            ArcaneSpell::standardCrowdControl(cast.spellId, cast.mastery, cast.skillLevel))
+    {
+        return cast.pHistory != nullptr
+            ? float(cast.pHistory->apply(cast.targetKey, arcane->group, cast.nowSeconds, arcane->seconds, cast.boss))
+            : arcane->seconds;
+    }
+
     return std::nullopt;
+}
+
+float SpellRules::classAbilityHoldSeconds(const CrowdControlCast &cast, float seconds, int group) const
+{
+    (void)group;
+    return cast.pTargetFacts != nullptr && ignoresCrowdControl(*cast.pTargetFacts) ? seconds * 0.5f : seconds;
+}
+
+std::optional<float> SpellRules::classAbilityInterruptCooldown(
+    const CrowdControlCast &cast, float standardCooldownSeconds, float mawSeconds) const
+{
+    (void)cast;
+    (void)mawSeconds;
+    return standardCooldownSeconds;
+}
+
+int SpellRules::powerDrawRefundCap(int manaCost) const
+{
+    (void)manaCost;
+    return ArcaneSpell::PowerDrawStandardRefundCap;
 }
 
 const SpellRules &standardSpellRules()
@@ -236,7 +277,8 @@ std::optional<float> partyCrowdControlSeconds(
     const std::string &mapName,
     size_t actorIndex,
     double gameMinutes,
-    CrowdControlDiminishingReturns *pBossHistory)
+    CrowdControlDiminishingReturns *pBossHistory,
+    CrowdControlDiminishingReturns *pHistory)
 {
     if (!targetUndead && (spellId == spellIdValue(SpellId::TurnUndead) || spellId == spellIdValue(SpellId::ControlUndead)))
     {
@@ -258,6 +300,7 @@ std::optional<float> partyCrowdControlSeconds(
     // A game minute is two real seconds.
     cast.nowSeconds = gameMinutes * 2.0;
     cast.pBossHistory = pBossHistory;
+    cast.pHistory = pHistory;
     return gameRulesFor(pParty).spells.crowdControlSeconds(cast);
 }
 }

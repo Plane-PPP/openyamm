@@ -313,6 +313,9 @@ minds by `chooseMonsterTarget` (`game/gameplay/MonsterTargetChoice.h`), the same
 - **Else the nearest, in three dimensions,** and its present target stays until another is a quarter nearer, so two
   players at a like distance do not pass it to and fro. A player on the floor above is not near.
 
+A monster keeps the target of a melee swing until impact, even if a different player draws its attention during
+the wind-up. The swing misses if the target leaves. The monster can choose a new party after impact (CO-243).
+
 A charge is aimed at that party, any party's body stops it, and the party it ran into takes the hit. Indoors the
 rooms the other players stand in wake as the host's does.
 
@@ -938,7 +941,7 @@ Slice F without its last step: everything here ran on one PC. Two machines have 
 - Needing it is read from what every game knows of the others: hit points and the one condition shown (the dead
   for the raisings, the stoned for Stone to Flesh, a cure's condition, a wound for a heal); the lowest share of hit
   points first. A character with two ailments shows one, so a cure may be offered for the other only once the first
-  is gone.
+  is gone. When the ruleset also gives the spell a heal, a wound alone qualifies (MAW Remove Curse, CO-245).
 - A guest's game tries the cast on a stand-in as hurt and ailing as it knows that player to be, then asks the host.
 - The other players' faces in the panel are their own portrait art (`OtherPlayer::portraitTextureName`); protocol
   version 9.
@@ -975,6 +978,7 @@ may change those in its own game anyway, so refusing them protected nothing. Wha
 (`coopRulesRefusal`):
 
 - the ruleset (MAW against Standard: other tables);
+- the adventure scenario and active Doomfall settings, which determine which encounters populate the map.
 - under a ruleset package, the kind, a solo run or a party: the solo run is a rule of the whole world there (MAW's
   class and skill rules read it for everyone), a party joining a solo host would be cut to one character and a solo
   character in a party's world would lose its talents.
@@ -982,9 +986,12 @@ may change those in its own game anyway, so refusing them protected nothing. Wha
 Nightmare and the challenge modes are no exception (the user, 2026-11-21: "it's co-op, let them do whatever, follow
 MAW"): a game that keeps its difficulty for good may join an easier host and the other way round.
 
-A session advertises its rules as a text (`coopRulesText`: "maw nightmare solo"). The Join list shows it, marks a
-game this one cannot join and does not let it be clicked, and the Multiplayer screen names this game's rules. A
-refusal names both games' rules and which of the two it was. `net_rules_must_match.yml`.
+The Join list shows each game's rules and disables games with incompatible settings. The Multiplayer screen
+also names the player's own rules. A refusal names both games' rules and the reason. The handshake uses the
+full text from `coopRulesText`, such as `maw nightmare solo rise_of_baa`. LAN and lobby listings allow 24 bytes.
+For longer combinations, `coopRulesTag` sends the ruleset id and eight digits. The browser expands these back to
+the same text before comparison and display. See `net_rules_must_match.yml`, `net_doomfall.yml` and
+`net_rise_of_baa.yml`.
 
 **A guest keeps the host's world without asking** (2026-11-21): the host sends it to every guest whenever it saves
 (`CoopSession::hostSaved`) and once more when it stops hosting, which now takes up to twenty seconds: each guest is
@@ -1320,13 +1327,17 @@ change on top of the guest's; a condition, a buff, an award or the bags that the
 rest is the guest's. A result that was made before the host's last command for that player is dropped and the
 guest's game gets the character again.
 
+An Assassin earns combo points on the guest for melee and on the host for arrows. The host spends them on
+finishers. Protocol 33 carries these points in half-point units in both full live characters and vitals.
+The merge adds the host's change since the common revision. Saves still omit the combat counter (CO-244).
+
 **What a guest's player does, and which game works it out**
 
 | The player | Worked out by | How |
 | --- | --- | --- |
 | Walks, jumps, flies | Its own game | The host takes the place it is told. No speed check yet |
 | Attacks, shoots, uses a talent | Its own game: the aim, the roll and the number over the monster | What it does to the map goes to the host as calls (melee damage, a missile, a stun, a push ...), which the host runs for that player if the monster is within reach |
-| Casts a spell | The host | The guest's game tries it on a copy first, for the answer on screen and the targeting |
+| Casts a spell | The host | The guest tries it on a copy for targeting. In protocol 32, the host rolls once and consumes held utility scrolls. `Outcome` carries Create Food's gain and which Moon Ray portraits to light. `WorldLooks` carries Ring of Fire's radius, Moon Ray's victims and Finger of Death's caster, chest position and outcome. |
 | Uses a door, an NPC, a chest, a corpse, a thing on the ground | The host | With that player's place and facing |
 | Talks | The host | It keeps a dialogue for every guest and runs each choice; the guest's game shows the same conversation |
 | Shops | The host for the stock (buy, steal, reroll); its own game for its own things (sell, identify, repair) | The host opens the stock screen for the player and the guest's game shows it |

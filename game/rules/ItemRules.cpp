@@ -6,6 +6,7 @@
 #include "game/items/ItemRuntime.h"
 #include "game/party/Party.h"
 #include "game/party/SkillData.h"
+#include "game/rules/ClassWeapons.h"
 #include "game/rules/LootFilter.h"
 #include "game/tables/ItemTable.h"
 
@@ -18,7 +19,7 @@ bool ItemRules::rollsRareItem(const ItemGenerationRequest &request, Party *, std
     return request.allowRareItems
         && request.mode != ItemGenerationMode::Shop
         && std::clamp(request.treasureLevel, 1, 6) >= 6
-        && std::uniform_int_distribution<int>(0, 99)(rng) < 5;
+        && std::uniform_int_distribution<int>(0, 99)(rng) < (request.upgradedAtCap ? 10 : 5);
 }
 
 void ItemRules::rollPlainItem(InventoryItem &, const ItemDefinition &, const ItemGenerationRequest &) const
@@ -140,6 +141,8 @@ ItemWield ItemRules::wield(const Character &character, const ItemDefinition &ite
         && ((skill == "Dagger" && mastery("Dagger") >= SkillMastery::Expert)
             || (skill == "Sword" && mastery("Sword") >= SkillMastery::Master)
             || (skill == "Axe" && mastery("Axe") >= SkillMastery::Master));
+    // The class's own weapon rules (the Barbarian's two-handers, the Jarl's off-hand mace) have the last word.
+    ClassWeapons::applyWield(character, itemDefinition, wield);
     return wield;
 }
 

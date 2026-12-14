@@ -13,6 +13,7 @@
 #include "game/items/WorldItemShape.h"
 #include "game/fx/ProjectileModelBindings.h"
 #include "game/fx/SpellAuraEffectBindings.h"
+#include "game/fx/SpellGeometry.h"
 #include "game/fx/WaterRippleRuntime.h"
 #include "game/fx/import/EffectResourceLibrary.h"
 #include "game/gameplay/ActorModelPresentation.h"
@@ -40,6 +41,7 @@ class AssetFileSystem;
 
 namespace OpenYAMM::Game
 {
+struct ReplicaWorldLook;
 class GameSession;
 class GameAudioSystem;
 class IGameplayWorldRuntime;
@@ -207,8 +209,11 @@ public:
     void setActorAnimationLod(bool enabled) { m_actorAnimationLod = enabled; }
     // Loot satchels: a slain creature's body, model or sprite, sinks and dissolves once it has come to rest, and a
     // satchel sized by its loot value takes its place (none for an empty corpse). Hover, picking and sprite hiding
-    // then go through the satchel, as through an actor model.
+    // then go through the satchel, as through an actor model. Off (the keep_corpses setting) keeps the bodies: they stay
+    // until looted, and turning it off brings back the bodies already gone. A body that burns up (a burn death_effect)
+    // keeps its satchel either way: nothing of it stays to loot.
     bool configureCorpseSatchels(const Engine::AssetFileSystem &assets, std::string &error);
+    void setCorpseSatchels(bool enabled);
     void syncCorpseSatchels(const IGameplayWorldRuntime &world, float deltaSeconds);
     // World units a sinking corpse sprite is lowered by (0 when it is not sinking).
     float actorCorpseSinkDepth(size_t actorIndex) const;
@@ -237,6 +242,9 @@ public:
     // Shows only the actor models and loot satchels whose actor passes visible (indoors: the actor's sector is
     // revealed through the portals, as for actor sprites). Hidden models are neither posed nor drawn.
     void setActorModelVisibility(const std::function<bool(size_t actorIndex)> &visible);
+    // After this frame's portal/frustum tests, before the first pass that can draw these models.
+    void finishActorPoses(const IGameplayWorldRuntime &world,
+        const std::function<bool(Engine::ModelInstanceHandle)> &visibleModel = {});
     // Actor inspect portrait (ActorModelPreview): a copy of the actor's model, hidden from the world passes and drawn
     // only into the inspect popup, facing +X at the origin. Like the sprite preview it demonstrates the creature on the
     // popup's own clock: fidget first, then standing, then a fidget or an attack (the monster's inspect attack
@@ -263,6 +271,8 @@ public:
     void updateParticles(float deltaSeconds, bool paused);
     void syncProjectileFx(GameSession &session, float deltaSeconds, bool refreshSpatialFx);
     void triggerPartySpellFx(const PartySpellCastResult &result);
+    void spawnSpellGeometry(const ReplicaWorldLook &look, const IGameplayWorldRuntime &world);
+    const SpellGeometry &spellGeometry() const { return m_spellGeometry; }
     void setShadowsEnabled(bool enabled);
     // A debuff's onset on a creature: the enhanced style plays its bound aura effect (engine/effects/spell_auras.yml),
     // following the creature when its index is given; otherwise the procedural aura particles.
@@ -276,6 +286,17 @@ public:
         float frontDirectionX,
         float frontDirectionY,
         size_t actorIndex = static_cast<size_t>(-1));
+    // A spell's hold on a creature (Arcane Cage, a Warding Rune's root), shown while it lasts: held starts the bound
+    // creature_hold effect (engine/effects/spell_auras.yml) at the creature, sized to it and following it, unless it
+    // already plays; !held stops it at once. The world calls it when it sees the hold begin and end.
+    void setActorHoldFx(
+        uint32_t spellId,
+        size_t actorIndex,
+        bool held,
+        float x,
+        float y,
+        float z,
+        float actorHeight);
     // A debuff the party casts on an actor. When the enhanced style binds a flight to the spell's recipe (Shrinking
     // Ray), a visual-only bolt flies from the party to the actor first, and the debuff particles and the bound impact
     // play when it arrives; otherwise the debuff particles appear at once.
@@ -291,7 +312,22 @@ public:
         float partyY);
     // Plays the impact effect the enhanced style binds to the spell's recipe at a point (Armageddon's strikes).
     // Returns false when nothing is bound (the classic style).
-    bool spawnSpellImpactEffect(uint32_t spellId, float x, float y, float z, uint32_t seed);
+    // The spell's bound impact effect at a point, turned by yawRadians about +Z and sized by scale; soundSeconds holds
+    // its own loop (Whirlwind's, noteWhirlwindSpin).
+    // Whirlwind's loop runs by the world's time (the world runtimes' updateWorld: it ends with the spins, also while
+    // nothing is drawn).
+    void updateWhirlwindLoop(float deltaSeconds);
+    bool spawnSpellImpactEffect(uint32_t spellId, float x, float y, float z, uint32_t seed, float yawRadians = 0.0f,
+        float scale = 1.0f, float soundSeconds = 0.0f);
+    // A spell's visual leap from one point to a creature (Thunder Rune's lightning jumping from the struck monster to
+    // the next): the flight its recipe binds (projectiles.yml), in a short quick arc, then the bound impact on the
+    // creature. False when nothing is bound (the classic style plays nothing).
+    bool spawnSpellJumpFx(
+        uint32_t spellId,
+        const std::array<float, 3> &origin,
+        size_t targetActorIndex,
+        const std::array<float, 3> &target,
+        uint32_t seed);
     // A creature's buff or heal on itself, as spawnActorDebuffFx.
     void spawnActorBuffFx(
         uint32_t spellId,
@@ -303,6 +339,28 @@ public:
         float frontDirectionX,
         float frontDirectionY,
         size_t actorIndex = static_cast<size_t>(-1));
+    // A Summoner's pet appearing in its summoning circle (a summon, a catch-up, Recall, a map change) or fading away
+    // (dismissed, its time up, dead): the creature_summon or creature_dismiss aura its summon spell binds
+    // (engine/effects/spell_auras.yml), at the body's feet and sized to it; it stays where it played. False when
+    // nothing is bound (the classic style plays nothing).
+    bool spawnPetSummonFx(
+        uint32_t summonSpellId,
+        bool appearing,
+        uint32_t seed,
+        float x,
+        float y,
+        float z,
+        float actorHeight);
+    // A solo talent's look on a creature (its creature_buff under talents in spell_auras.yml: Feeding Frenzy on each
+    // pet), following it. False when the talent binds none.
+    bool spawnActorTalentFx(
+        const std::string &talentId,
+        uint32_t seed,
+        float x,
+        float y,
+        float z,
+        float actorHeight,
+        size_t actorIndex);
     // Projectile visuals: engine/effects/projectiles.yml binds recipes (and monsters' variants of them) to named
     // flight, settled and impact effects that replace the recipe's trail particles, beam and impact burst, and may
     // override the native sprite and the flight light.
@@ -340,6 +398,19 @@ public:
     void setItemGroundSampler(ItemGroundSampler sampler)
     {
         m_itemGroundSampler = std::move(sampler);
+    }
+    // How far a creature's body is drawn above its feet (x, y, footZ) so that it stands on the drawn ground: outdoors
+    // the smoothed terrain departs from the native triangles creatures walk on. Draw-only: the actor's own height and
+    // what gameplay reads from the model stay at its feet. actorIndex: a map actor; empty for a co-op player's body.
+    // No sampler (indoors, headless): 0.
+    using GroundLiftSampler = std::function<float(std::optional<size_t> actorIndex, float x, float y, float footZ)>;
+    void setGroundLiftSampler(GroundLiftSampler sampler)
+    {
+        m_groundLiftSampler = std::move(sampler);
+    }
+    float groundLift(std::optional<size_t> actorIndex, float x, float y, float footZ) const
+    {
+        return m_groundLiftSampler ? m_groundLiftSampler(actorIndex, x, y, footZ) : 0.0f;
     }
     // Whether a projectile's native sprite draws: not when a model presents it; else its gameplay visual mode unless
     // its binding overrides it.
@@ -445,6 +516,7 @@ private:
     {
         std::shared_ptr<const Engine::ModelAsset> asset;
         uint32_t materialVariant = 0;
+        bool infected = false;
         uint32_t eyeColorAbgr = 0;
         // A persistent particle effect at the model origin; radius includes the particles for portrait framing.
         std::string ambientEffect;
@@ -595,6 +667,19 @@ private:
         int16_t monsterId = 0;
         // The syncActorModels pass that last kept this model.
         uint32_t syncPass = 0;
+        // Keep the fields read every frame for hidden actors together, ahead of the clip and FX state.
+        const ActorModelBinding *pBinding = nullptr;
+        bool outsideView = false;
+        uint8_t previousState = 0;
+        bool followStandingOnly = false;
+        float deferredSeconds = 0.0f;
+        float previousX = 0.0f;
+        float previousY = 0.0f;
+        float previousFootZ = 0.0f;
+        float previousScale = 0.0f;
+        float previousTime = 0.0f;
+        uint32_t followClip = UINT32_MAX;
+        float followTime = 0.0f;
         bool dying = false;
         // Locomotion clip playing (actorModelGait, kept between frames for its hysteresis).
         ActorModelGait gait = ActorModelGait::Walk;
@@ -607,14 +692,14 @@ private:
         bool corpseStandIn = false;
         // The held items its attachments show (syncActorHeldItems): "model\nnode" per item, in order.
         std::vector<std::string> heldItemKeys;
+        // The ground lift the body was last posed with (groundLift); actorLaunchPoint takes it off again.
+        float groundLift = 0.0f;
         // Placement last sampled: a burning model outlives its actor in it (burningRemains).
         Engine::ModelTransform transform;
         bool initialized = false;
         float yaw = 0.0f;
         // Walking, the model faces its actual movement rather than the AI's yaw (actorModelFacesMovement).
         bool facingMovement = false;
-        float previousX = 0.0f;
-        float previousY = 0.0f;
         float gaitPhase = 0.0f;
         // Distance the body covered that the gait has not advanced by yet (smoothActorModelGaitDistance).
         float gaitTravelLead = 0.0f;
@@ -628,8 +713,6 @@ private:
         // showed a gait at all (under an attack too).
         float gaitHeldSeconds = 0.0f;
         bool locomoted = false;
-        float previousTime = 0.0f;
-        uint8_t previousState = 0;
         bool casting = false;
         bool scripted = false;
         bool secondaryAttack = false;
@@ -668,9 +751,6 @@ private:
         // Action clock when the game applied the marked action; the clip runs on from its marker from then.
         float markedReleaseElapsed = -1.0f;
         float markedTime = 0.0f;
-        uint32_t followClip = UINT32_MAX;
-        float followTime = 0.0f;
-        bool followStandingOnly = false;
         float fxCooldown = 0.0f;
         bool pendingRelease = false;
         bool previousImpact = false;
@@ -688,7 +768,6 @@ private:
         float socketEffectTime = 0.0f;
         uint32_t socketEffectsStarted = 0;
         std::vector<EffectHandle> socketEffectHandles;
-        const ActorModelBinding *pBinding = nullptr;
     };
     struct InspectPortraitState
     {
@@ -756,6 +835,8 @@ private:
     };
     std::unordered_map<uint32_t, PlayerBodyModel> m_playerBodies;
     uint32_t m_actorModelSyncPass = 0;
+    void syncActorModelRange(const IGameplayWorldRuntime &world, float worldDeltaSeconds,
+        std::optional<size_t> liveActorIndex, float liveDeltaSeconds, std::span<const size_t> revealed);
     std::vector<ActorClipSoundCue> m_actorClipSoundCues;
     std::vector<std::pair<float, float>> m_actorCameraShakes;
     struct ShieldDomeState
@@ -805,6 +886,7 @@ private:
     const CorpseSatchel *goneCorpse(size_t actorIndex) const;
     // The model picked for an actor: its body, or once gone or burnt out, its loot satchel (the remains without one).
     std::optional<Engine::ModelInstanceHandle> actorPickingHandle(size_t actorIndex) const;
+    bool m_corpseSatchels = true;
     std::array<std::shared_ptr<const Engine::ModelAsset>, 6> m_satchelAssets;
     // By actor index, ordered: the per-frame sync walks it alongside the actors.
     std::map<size_t, CorpseSatchel> m_corpseSatchelStates;
@@ -907,6 +989,14 @@ private:
         float scale = 1.0f;
     };
 
+    // A creature_hold effect playing on an actor (setActorHoldFx); it follows the actor as an attached impact.
+    struct ActorHoldEffect
+    {
+        uint32_t spellId = 0;
+        size_t actorIndex = static_cast<size_t>(-1);
+        EffectHandle handle;
+    };
+
     // A buff or heal aura the party cast on itself: kept just in front of and below the party's eyes while it plays.
     struct PartyAuraEffect
     {
@@ -934,6 +1024,7 @@ private:
     void updatePersistentImpactLights(float deltaSeconds);
     void emitPersistentImpactLights(bool refreshSpatialFx);
     void syncProjectileTrails(GameSession &session, bool refreshSpatialFx);
+    void syncTrapSettledEffects(GameSession &session);
     bool syncProjectileFlightEffect(
         uint32_t projectileId,
         const ProjectileEffectBinding *pBinding,
@@ -947,6 +1038,7 @@ private:
     void updateSpellVisualFlights(GameSession &session, float deltaSeconds);
     void stopSpellVisualFlights();
     void updatePartyAuraEffects(GameSession &session);
+    // The aura's handle goes to pHandle when given.
     bool spawnActorAuraEffect(
         SpellAuraKind kind,
         uint32_t spellId,
@@ -955,9 +1047,25 @@ private:
         float y,
         float z,
         float actorHeight,
-        size_t actorIndex);
+        size_t actorIndex,
+        EffectHandle *pHandle = nullptr);
+    // The named aura effect on a creature, as spawnActorAuraEffect.
+    bool spawnActorAuraById(
+        const std::string &effectId,
+        uint32_t seed,
+        float x,
+        float y,
+        float z,
+        float actorHeight,
+        size_t actorIndex,
+        EffectHandle *pHandle = nullptr);
     void cleanupSeenProjectileImpactIds(GameSession &session);
     void processNamedEffectAudio();
+    // Whirlwind's loop (ClassAbilityLooks::WhirlwindLoopSoundId): a spin's swirl starts it or keeps it going one spin
+    // interval longer (holdSeconds when given: a turn-based turn's spins), at the swirl; once that time is up it fades
+    // out and stops. One loop for the world's swirls.
+    void noteWhirlwindSpin(float x, float y, float z, float holdSeconds);
+    void stopWhirlwindLoop();
 
     float m_particleUpdateAccumulatorSeconds = 0.0f;
     ParticleSystem m_particleSystem;
@@ -969,15 +1077,20 @@ private:
     Engine::ModelInstanceSystem m_models;
     GameAudioSystem *m_pNamedEffectAudioSystem = nullptr;
     std::unordered_map<NamedSoundKey, uint64_t, NamedSoundKeyHash> m_namedSoundInstances;
+    uint64_t m_whirlwindLoopInstance = 0;
+    float m_whirlwindLoopSecondsLeft = 0.0f;
+    float m_whirlwindLoopFadeLeft = 0.0f;
     std::vector<WorldFxGlowBillboard> m_glowBillboards;
     std::vector<WorldFxLightEmitter> m_lightEmitters;
     std::vector<WorldFxContactShadow> m_contactShadows;
     std::vector<WorldFxSegmentProjectile> m_segmentProjectiles;
+    SpellGeometry m_spellGeometry;
     std::unordered_map<uint32_t, ProjectileFxTrailState> m_projectileTrailStates;
     std::unordered_map<uint32_t, PersistentImpactLight> m_persistentImpactLights;
     std::unordered_set<uint32_t> m_seenImpactIds;
     std::unordered_map<FxRecipes::ProjectileRecipe, std::string> m_projectileImpactEffectRebinds;
     std::vector<AttachedImpactEffect> m_attachedImpactEffects;
+    std::vector<ActorHoldEffect> m_actorHoldEffects;
     struct ProjectileFlightEffect
     {
         EffectHandle handle;
@@ -1074,6 +1187,7 @@ private:
     bool m_plainItemSparkle = true;
     const ItemTable *m_pItemTable = nullptr;
     ItemGroundSampler m_itemGroundSampler;
+    GroundLiftSampler m_groundLiftSampler;
     // An item's model, or the placeholder (placeholder set) when its icon has none or its model fails to load.
     const LoadedItemModel &loadedItemModel(const GameplayWorldItemPresentationState &item, bool &placeholder);
     void syncItemModels(GameSession &session, float deltaSeconds);
@@ -1081,6 +1195,8 @@ private:
     const LoadedProjectileModel *projectileModelBinding(uint16_t objectDescriptionId) const;
     void syncProjectileModels(GameSession &session);
     std::unordered_map<uint32_t, ProjectileFlightEffect> m_projectileFlightEffects;
+    // The settled effects of the world's armed traps, by trap id (an id space of their own).
+    std::unordered_map<uint32_t, ProjectileFlightEffect> m_trapSettledEffects;
     std::vector<SpellVisualFlight> m_spellVisualFlights;
     SpellAuraEffectBindings m_spellAuraEffectBindings;
     std::vector<PartyAuraEffect> m_partyAuraEffects;

@@ -2,12 +2,14 @@
 
 #include "game/audio/SoundIds.h"
 #include "game/audio/SoundRef.h"
+#include "game/content/RulesetOptions.h"
 #include "game/gameplay/NpcFollowerTypes.h"
 #include "game/items/ItemEnchantTables.h"
 #include "game/outdoor/OutdoorMovementDriver.h"
 #include "game/party/ActionBarSlot.h"
 #include "game/party/BattleOrders.h"
 #include "game/party/CampaignState.h"
+#include "game/party/ClassAbilityState.h"
 #include "game/party/CharacterRulesetState.h"
 #include "game/party/PartyRulesetState.h"
 #include "game/party/CharacterState.h"
@@ -16,6 +18,8 @@
 #include "game/party/PlaythroughStatisticsTypes.h"
 #include "game/party/QuickItemSlot.h"
 #include "game/party/SoloTalentState.h"
+#include "game/party/SpellCooldowns.h"
+#include "game/party/SummonerPets.h"
 #include "game/party/SpeechIds.h"
 #include "game/tables/ClassSkillTable.h"
 #include "game/tables/MonsterShields.h"
@@ -125,7 +129,31 @@ struct Character
     int health = 100;
     int maxSpellPoints = 0;
     int spellPoints = 0;
+    // The class bar of a class whose bar replaces spell points (game/rules/ClassResources.h: the Barbarian's rage, the
+    // Jarl's Runic Power), 0 to the bar's maximum; saved. The seconds since its last fight (a blow landed, a hit
+    // taken, a kill), which its drain waits for; not saved, so a loaded bar holds a moment before it drains.
+    float classResource = 0.0f;
+    float classResourceIdleSeconds = 0.0f;
+    // The points gained in the current second and what is left of it, for the bar's per-second limit; not saved.
+    float classResourceSecondGained = 0.0f;
+    float classResourceSecondLeft = 0.0f;
+    // The class abilities' running effects (Cleave's blows, the runes, Frenzy; game/rules/ClassAbilities.h). Saved.
+    ClassAbilityState classAbilities;
+    // The daily spells' casts on dailySpellDay (ArcaneSpell::dailySpellDay, from 03:00): Armageddon's and Time Stop's
+    // limits count them; a cast on a later day starts them again (refreshDailySpellCasts). Saved.
     uint8_t armageddonCastsToday = 0;
+    uint8_t timeStopCastsToday = 0;
+    int32_t dailySpellDay = 0;
+    // The spells this character cannot cast again yet (game/party/SpellCooldowns.h). Saved.
+    std::vector<SpellCooldown> spellCooldowns;
+    // A Summoner's Spirit Link (SummoningSpellRules.h): its seconds left and the percent of the damage the character
+    // takes that goes to one of its pets; and the kind it last called (Summon Beast or Summon Fiend), whose minions
+    // Conjure Swarm and whose champion Greater Summoning call. Saved.
+    float spiritLinkSeconds = 0.0f;
+    int32_t spiritLinkPercent = 0;
+    SummonedPetKind lastSummonedPetKind = SummonedPetKind::None;
+    // Greater Summoning was cast since the last rest (once between rests). Saved.
+    bool greaterSummoningSpent = false;
     std::string quickSpellName;
     // MMMerge's four extra quick spells (ExtraQuickSpells.lua), set in the spellbook, cast by Quick Spell 1-4.
     std::array<std::string, ExtraQuickSpellSlotCount> extraQuickSpellNames;
@@ -170,6 +198,9 @@ struct Character
     // The length of the recovery that recoverySecondsRemaining counts down (the longest applied since the member was
     // last ready), for the solo HUD's crosshair brackets. Not saved: after a load the brackets start full.
     float recoveryTotalSeconds = 0.0f;
+    // The spell the member channels now (a solo hero's Arcane Missiles, PlayerCommands' volley), 0 for none: the
+    // same spell is not cast again meanwhile. Not saved.
+    uint32_t channelledSpellId = 0;
     int armorClassModifier = 0;
     int levelModifier = 0;
     // Levels that worn items add while equipped ("of Power", +5), rebuilt with the magical bonuses (OY-199).
@@ -308,7 +339,10 @@ struct Character
     bool hasTechnologySkill() const;
     bool setSkillMastery(const std::string &skillName, SkillMastery mastery);
     void synchronizeInnateAbilitySpells();
+    // A Summoning spell is known from the Summoning mastery alone (summoningSpellMastery), never from knownSpellIds.
     bool knowsSpell(uint32_t spellId) const;
+    // Every known spell in id order: knownSpellIds and the Summoning spells of the mastery.
+    std::vector<uint32_t> sortedKnownSpellIds() const;
     bool learnSpell(uint32_t spellId);
     bool forgetSpell(uint32_t spellId);
 
@@ -324,8 +358,8 @@ class Party;
 // The skill a new solo run's character starts with (the user, 2026-11-19), where its ruleset lets its class learn it
 // (MAW's Lone Discipline lets every class; Standard only the classes that have the skill).
 inline constexpr const char *SoloRunStartSkill = "Regeneration";
-// A new solo run's party: the first member alone (with the first's character buffs), its action bar filled, and
-// SoloRunStartSkill learned. Every new game path with RulesetOptions::soloRun calls it once (New Game, the debug
+// A new solo run's party: the first member alone (with the first's character buffs), its action bar filled,
+// SoloRunStartSkill learned and Margaret the Docent's Emerald Island tour off (QBit 529). Every new game path with RulesetOptions::soloRun calls it once (New Game, the debug
 // start, scenarios), with the party on the run's rules.
 void makeSoloRunParty(Party &party);
 // A new solo run's travel scrolls, one each of Water Walk, Jump, Town Portal, Fly and Lloyd's Beacon (user,
@@ -336,6 +370,10 @@ struct SpellEntry;
 
 // SpellTable::findByName's choice among spells that share a name (two Charms): the one the character knows (OY-337).
 std::function<bool(const SpellEntry &)> spellKnownBy(const Character &character);
+
+// Starts the caster's daily spell counts again when the day changed since its last daily spell (dawn at 03:00, indoors
+// and outdoors alike).
+void refreshDailySpellCasts(Character &caster, float gameMinutes);
 
 struct AdventurersInnMember
 {
@@ -381,6 +419,8 @@ enum class PartyBuffId : uint8_t
     // Hesper's Ember Skin (DECISIONS H-59): lava floors and lava volumes do not burn the party. Water Walk stays
     // water-only.
     LavaWalk,
+    // Its power is the percentage of carried gold kept after the entire session falls.
+    GuardianAngel,
     Count,
 };
 
@@ -548,6 +588,10 @@ public:
         PartyRulesetState rulesetState;
         // Items an event gave that found no room yet (Party::waitingGivenItems); older saves have none.
         std::vector<InventoryItem> waitingGivenItems;
+        // The Summoners' pets (Party::summonedPets) and the party's order to them (Party::petMode); older saves have
+        // none.
+        std::vector<SummonedPet> summonedPets;
+        PetMode petMode = PetMode::Defend;
     };
 
     struct PendingAudioRequest
@@ -629,6 +673,8 @@ public:
     void setClassSkillTable(const ClassSkillTable *pClassSkillTable);
     // The active ruleset's rules, owned by the session; Standard until set.
     void setRules(const GameRules *pRules);
+    void setDoomfall(const DoomfallOptions &options) { m_doomfall = options; }
+    const DoomfallOptions &doomfall() const { return m_doomfall; }
     // A ruleset's slow on the party's movement, set each frame (MAW's dimension affix 25 while enemies are near).
     // 1: none; not saved.
     void setRulesMovementMultiplier(float multiplier);
@@ -651,6 +697,13 @@ public:
     StatMemberRef statsMember(size_t memberIndex) const;
     // What the next applyDamageToMember is from: the combat controller names a monster's hit before it lands.
     void setIncomingDamageSource(StatDamageTakenKind kind, const std::string &cause);
+    // Damage the party felt as blows (every applyDamageToMember but a DamageFeel::Drain), summed since the game began:
+    // the pad shakes when it grows. Regeneration below zero, and what never passes through applyDamageToMember
+    // (poison, hunger, the auras' clamp of the health), do not count.
+    uint64_t feltDamageTotal() const
+    {
+        return m_feltDamageTotal;
+    }
     const ClassSkillTable *classSkillTable() const;
     // Every skill teacher (the journal's trainer finder, the Ledger of Teachers, the trainer hints).
     void setTrainerDirectory(const TrainerDirectory *pTrainerDirectory);
@@ -721,11 +774,18 @@ public:
         return std::exchange(m_selfTextEvents, {});
     }
     void setDebugUnlimitedMana(bool enabled);
+    // A blow shakes the pad (feltDamageTotal); a drain is health seeping away (regeneration below zero).
+    enum class DamageFeel : uint8_t
+    {
+        Blow,
+        Drain,
+    };
     bool applyDamageToMember(
         size_t memberIndex,
         int damage,
         const std::string &status,
-        bool allowUnconscious = false);
+        bool allowUnconscious = false,
+        DamageFeel feel = DamageFeel::Blow);
     bool applyDamageToActiveMember(int damage, const std::string &status);
     bool applyPotionExplosionToMember(size_t memberIndex, uint8_t damageLevel);
     bool applyDamageToAllLivingMembers(int damage, const std::string &status);
@@ -796,6 +856,26 @@ public:
     // The MM9 world's hireling table (GameDataRepository::mm9HirelingTable), for the hirelings' passives and scripts.
     void setMm9HirelingTable(const Mm9HirelingTable *pTable);
     const Mm9HirelingTable *mm9HirelingTable() const;
+    // The Summoner layer's pet numbers (GameDataRepository::summonerPetTable); null until the tables are bound.
+    void setSummonerPetTable(const SummonerPetTable *pTable);
+    const SummonerPetTable *summonerPetTable() const;
+    // The Summoners' pets, oldest first (SummonerPets.h; the world's bodies follow them: SummonerPetRuntime). Saved.
+    const std::vector<SummonedPet> &summonedPets() const;
+    std::vector<SummonedPet> &summonedPets();
+    // A rest heals every pet to full and readies Greater Summoning.
+    void healSummonedPets();
+    // Spirit Link (SummoningSpellRules.h): moves the member's share of `damage` to its pet with the most health (the
+    // ward first; never below 1 HP) and returns it; 0 without a link or a pet.
+    int takeSpiritLinkShare(size_t memberIndex, int damage);
+    // The order all of the party's pets follow (pet_defend, pet_stay, pet_follow). Saved.
+    PetMode petMode() const;
+    void setPetMode(PetMode mode);
+    // pet_attack: the actor every pet goes for until it dies, is gone or passes the leash (0: none). Not saved.
+    uint32_t petAttackActorId() const;
+    void setPetAttackActorId(uint32_t actorId);
+    // pet_recall's shared cooldown, seconds left (SummonerPetRuntime counts it down). Not saved.
+    float petRecallCooldownSeconds() const;
+    void setPetRecallCooldownSeconds(float seconds);
     // What the hirelings along give (mm9PartyHirelingPassives): +20 % found gold (Edina), +10 % experience
     // (Cleirach), identify and repair that never fail, skill bonuses for the members who have the skill.
     Mm9HirelingPassives mm9HirelingPassives() const;
@@ -845,6 +925,10 @@ public:
     // keeps to the base's equipment; MM9's maps roll every world's.
     void setMm9LootInOlderWorlds(bool active);
     bool mm9LootInOlderWorlds() const;
+    // The Gameplay setting GameSettings::ownGameLoot: on, random loot and shops on MM6-MM8 maps take the merged base's
+    // equipment only from their own game's rows (ItemGenerator::ownGameAllows).
+    void setOwnGameLoot(bool active);
+    bool ownGameLoot() const;
     int32_t formationCell(size_t combatantIndex) const;
     // Moves a combatant to an empty cell; false for an occupied or invalid cell.
     bool setFormationCell(size_t combatantIndex, int32_t cell);
@@ -932,7 +1016,8 @@ public:
     // caller-supplied time (damage knockouts, rule effects) record when they started.
     void setGameMinutes(float gameMinutes);
     float gameMinutes() const;
-    void reviveAndRestoreAll();
+    int goldLostOnDefeat() const;
+    void reviveAndRestoreAll(bool afterDefeat = false);
     void restoreActiveMember();
     bool trainLeader(uint32_t maxLevel, uint32_t &newLevel, uint32_t &skillPointsEarned);
     bool trainActiveMember(uint32_t maxLevel, uint32_t &newLevel, uint32_t &skillPointsEarned);
@@ -950,13 +1035,17 @@ public:
     int withdrawBankGold(int amount);
     int depositAllGoldToBank();
     int withdrawAllBankGold();
-    // Full at five members, at one in a solo run: nobody joins a solo run (setSoloRun).
+    // Both dedicated Solo and a one-hero challenge block recruitment.
+    bool recruitmentLocked() const;
     bool isFull() const;
     bool recruitRosterMember(const RosterEntry &rosterEntry);
     bool recruitCharacter(const Character &character);
     bool addAdventurersInnMember(const RosterEntry &rosterEntry, uint32_t portraitPictureId);
     bool addAdventurersInnMember(const Character &character, uint32_t portraitPictureId);
     bool hireAdventurersInnMember(size_t innIndex);
+    bool canTakeAdventurersInnItems() const;
+    bool takeAdventurersInnItem(size_t innIndex, uint8_t gridX, uint8_t gridY);
+    bool takeAdventurersInnItem(size_t innIndex, EquipmentSlot slot);
     bool dismissMemberToAdventurersInn(size_t memberIndex);
     bool replaceMemberWithRosterEntry(size_t memberIndex, const RosterEntry &rosterEntry);
     bool hasRosterMember(uint32_t rosterId) const;
@@ -1159,6 +1248,10 @@ public:
     // Per-second HP/SP regeneration (items, spells, skills) and personal shields, part of updateRecovery. Turn-based
     // combat runs it once per turn for the turn's game time instead (OE NextTurn -> _494035_timed_effects).
     void updateRegeneration(float deltaSeconds);
+    // The class bars (ClassResources.h), each frame (GameSession): the per-second limit on gains always, and with
+    // `drain` the hold and drain after a fight, which is real time only, never while turn-based combat is on (user,
+    // 2026-12-11: combat is always active there).
+    void updateClassResources(float deltaSeconds, bool drain);
     // Personal shields regenerate after their delay without damage (part of updateRegeneration).
     void updatePersonalShields(float deltaSeconds);
     bool applyRecoveryToMember(size_t memberIndex, float recoverySeconds);
@@ -1395,6 +1488,7 @@ private:
     uint32_t m_arcomageWinCount = 0;
     uint32_t m_arcomageLossCount = 0;
     bool m_debugDamageImmune = false;
+    uint64_t m_feltDamageTotal = 0;
     std::vector<SelfTextEvent> m_selfTextEvents;
     float m_rulesMovementMultiplier = 1.0f;
     float m_spellMovementMultiplier = 1.0f;
@@ -1409,7 +1503,13 @@ private:
     // World configuration like m_pRules: not saved, not reset.
     bool m_npcFollowersActive = true;
     bool m_soloRun = false;
+    DoomfallOptions m_doomfall;
     std::vector<Mm9PartyHireling> m_mm9Hirelings;
+    std::vector<SummonedPet> m_summonedPets;
+    PetMode m_petMode = PetMode::Defend;
+    uint32_t m_petAttackActorId = 0;
+    float m_petRecallCooldownSeconds = 0.0f;
+    const SummonerPetTable *m_pSummonerPetTable = nullptr;
     // The hirelings while they wait behind (setMm9HirelingsAlong(false)); m_mm9Hirelings is then empty. World
     // configuration like m_npcFollowersActive: the flag is not saved and not reset.
     std::vector<Mm9PartyHireling> m_mm9HirelingsBehind;
@@ -1425,6 +1525,7 @@ private:
     bool m_fleetFootWorld = false;
     // A setting like m_formationTargetingActive: not saved, not reset.
     bool m_mm9LootInOlderWorlds = false;
+    bool m_ownGameLoot = false;
     bool m_partyPouches = false;
     bool m_lootPouch = false;
     PartyBuffState m_cartographerWizardEye = {};

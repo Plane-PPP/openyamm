@@ -323,7 +323,9 @@ IndoorSceneRuntime::IndoorSceneRuntime(
     const MapItemSourceData *pItemSourceData,
     const Mm9MapTransitionTable *pMm9MapTransitionTable,
     const Mm9TeacherScheduleTable *pMm9TeacherScheduleTable,
-    const MergedNpcProfessionTable *pNpcProfessionTable)
+    const MergedNpcProfessionTable *pNpcProfessionTable,
+    std::optional<uint32_t> visitSeed,
+    const ActorBehaviorCatalog *pBehaviorCatalog)
     : m_map(map)
     , m_mapFileName(mapFileName)
     , m_pIndoorMapData(&indoorMapData)
@@ -352,6 +354,8 @@ IndoorSceneRuntime::IndoorSceneRuntime(
 
     m_partyRuntime.setParty(*m_pSessionParty);
     m_partyRuntime.party().setStatistics(m_pSessionParty->statistics());
+    m_worldRuntime.setVisitSeed(visitSeed);
+    m_worldRuntime.actorBehaviorRuntime()->bind(pBehaviorCatalog, &spellTable);
     m_worldRuntime.setBolsterMonstersEnabled(bolsterMonstersEnabled);
     m_worldRuntime.setActorNpcNames({pNpcDialogTable, pNpcProfessionTable});
     m_worldRuntime.initialize(
@@ -606,6 +610,10 @@ IndoorSceneRuntime::Snapshot IndoorSceneRuntime::snapshot() const
     snapshot.lastProcessedPartyMoveStateForFaceTriggers = m_lastProcessedPartyMoveStateForFaceTriggers;
     snapshot.lastPartyFloorFaceForPressurePlateTriggers = m_lastPartyFloorFaceForPressurePlateTriggers;
     snapshot.mechanismAccumulatorMilliseconds = m_mechanismAccumulatorMilliseconds;
+    if (m_mapDeltaData && m_pIndoorMapData != nullptr)
+    {
+        snapshot.revealedOutlineKeys = revealedIndoorOutlineKeys(*m_pIndoorMapData, m_mapDeltaData->visibleOutlines);
+    }
     return snapshot;
 }
 

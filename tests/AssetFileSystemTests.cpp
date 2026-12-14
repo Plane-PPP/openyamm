@@ -2,9 +2,13 @@
 #include "tests/ContentPackTestSupport.h"
 #include "engine/AssetScaleTier.h"
 #include "engine/Localization.h"
+#include "game/content/RulesetOptions.h"
 #include "game/gameplay/ActorNameText.h"
 #include "engine/ImageAssetLoader.h"
 #include "game/gameplay/BountyHuntRuntime.h"
+#include "game/party/CampaignState.h"
+#include "game/tables/MergedBaseTables.h"
+#include "game/ui/GameplayMapEntrances.h"
 
 #include <doctest/doctest.h>
 
@@ -15,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -677,6 +682,26 @@ TEST_CASE("A language's translation is found for a table cell with spaces or lin
     std::filesystem::remove_all(temporaryRoot);
 }
 
+TEST_CASE("Chinese Doomfall options and class titles keep their own meaning")
+{
+    using namespace OpenYAMM::Engine;
+    const std::filesystem::path root = OPENYAMM_SOURCE_DIR;
+    AssetFileSystem fs;
+    InstalledContentOptions options;
+    options.languageId = "zh-cn";
+    REQUIRE(fs.initialize(root, root / "assets_dev", AssetScaleTier::X1,
+        createUniformAssetScaleProfile(AssetScaleTier::X1), "mm8", options));
+    REQUIRE(activateLanguage(fs, options.languageId));
+    OpenYAMM::Game::RulesetSelection selection;
+    selection.options.doomfall = {4, 1, 4};
+    CHECK(describeRulesetSelection(selection, "") == "末日降临 残酷 / 略增 / 成群");
+    CHECK(localize("Light") == "光");
+    CHECK(localize("Swarm") == "致命毒蜂");
+    CHECK(localize("Thane", "class") == "雷锤领主");
+    CHECK(localize("Thane") == "萨内");
+    REQUIRE(activateLanguage(fs, EnglishLanguageId));
+}
+
 TEST_CASE("A composed boss name takes the affix's own translation and the language's word order")
 {
     using namespace OpenYAMM::Engine;
@@ -706,6 +731,84 @@ TEST_CASE("A composed boss name takes the affix's own translation and the langua
     CHECK(OpenYAMM::Game::bountyHuntTargetText(bountyTarget, nullptr).find("Gobline (speed)") != std::string::npos);
     REQUIRE(activateLanguage(fs, EnglishLanguageId));
     CHECK(OpenYAMM::Game::localizedActorName("Swift Goblin") == "Swift Goblin");
+
+    std::filesystem::remove_all(temporaryRoot);
+}
+
+TEST_CASE("A hireling's profession takes its profession translation, not the skill that shares its English")
+{
+    using namespace OpenYAMM::Engine;
+    const std::filesystem::path temporaryRoot = makeTemporaryRoot();
+    const AssetScaleProfile profile = createUniformAssetScaleProfile(AssetScaleTier::X1);
+    const std::filesystem::path developmentRoot = temporaryRoot / "assets_dev";
+    writeTextFile(developmentRoot / "engine" / "data_tables" / "items.txt", "game-items");
+    writeTextFile(developmentRoot / "languages" / "ts" / "language.yml", "name: Test\n");
+    // Issue #145: Czech showed Marisa the Merchant with the Merchant skill's name.
+    writeTextFile(developmentRoot / "languages" / "ts" / "text" / "engine.po",
+                  "msgid \"Merchant\"\nmsgstr \"Merchanting\"\n\n"
+                  "msgctxt \"profession\"\nmsgid \"Merchant\"\nmsgstr \"Trader\"\n\n"
+                  "msgid \"{name} the {profession}\"\nmsgstr \"{name}, {profession}\"\n");
+
+    OpenYAMM::Game::MergedNpcProfessionTable professions;
+    REQUIRE(professions.loadFromRows({{"#", "Profession"},
+                                      {"23", "Merchant", "0", "1", "100", "", "0", "", "", "0", "0"},
+                                      {"8", "Sailor", "0", "1", "100", "", "0", "", "", "0", "0"}}));
+
+    InstalledContentOptions options;
+    options.languageId = "ts";
+    AssetFileSystem fs;
+    REQUIRE(fs.initialize(temporaryRoot, developmentRoot, AssetScaleTier::X1, profile, "mm6", options));
+    REQUIRE(activateLanguage(fs, "ts"));
+    CHECK(professions.nameAndTitle("Marisa", 23) == "Marisa, Trader");
+    CHECK(localize("Merchant") == "Merchanting");
+    // A profession without its own entry falls back to the plain one (here none: English).
+    CHECK(professions.nameAndTitle("Tor", 8) == "Tor, Sailor");
+    REQUIRE(activateLanguage(fs, EnglishLanguageId));
+    CHECK(professions.nameAndTitle("Marisa", 23) == "Marisa the Merchant");
+
+    std::filesystem::remove_all(temporaryRoot);
+}
+
+TEST_CASE("A trainer's journal map pin shows its skill and mastery in the language; a typed note stays as typed")
+{
+    using namespace OpenYAMM::Engine;
+    const std::filesystem::path temporaryRoot = makeTemporaryRoot();
+    const AssetScaleProfile profile = createUniformAssetScaleProfile(AssetScaleTier::X1);
+    const std::filesystem::path developmentRoot = temporaryRoot / "assets_dev";
+    writeTextFile(developmentRoot / "engine" / "data_tables" / "items.txt", "game-items");
+    writeTextFile(developmentRoot / "languages" / "ts" / "language.yml", "name: Test\n");
+    writeTextFile(developmentRoot / "languages" / "ts" / "text" / "engine.po",
+                  "msgctxt \"skill\"\nmsgid \"Armsmaster\"\nmsgstr \"Zbrojmistr\"\n\n"
+                  "msgctxt \"mastery\"\nmsgid \"Grandmaster\"\nmsgstr \"Velmistr\"\n\n"
+                  "msgid \"{skill} - {mastery}\"\nmsgstr \"{mastery}: {skill}\"\n\n"
+                  "msgid \"The ripe Cradle - north bank\"\nmsgstr \"Zrala kolebka\"\n");
+
+    OpenYAMM::Game::CampaignState campaign;
+    OpenYAMM::Game::JournalMapNote trainer;
+    trainer.id = 3115;
+    trainer.mapFileName = "out01.odm";
+    trainer.text = "Armsmaster - Grandmaster";
+    OpenYAMM::Game::JournalMapNote typed = trainer;
+    typed.id = OpenYAMM::Game::PersonalJournalMapNoteIdBase;
+    typed.personal = true;
+    campaign.setJournalMapNote(trainer);
+    campaign.setJournalMapNote(typed);
+
+    InstalledContentOptions options;
+    options.languageId = "ts";
+    AssetFileSystem fs;
+    REQUIRE(fs.initialize(temporaryRoot, developmentRoot, AssetScaleTier::X1, profile, "mm7", options));
+    REQUIRE(activateLanguage(fs, "ts"));
+    const std::vector<OpenYAMM::Game::GameplayJournalMapPin> pins =
+        OpenYAMM::Game::gameplayJournalMapPins(&campaign, "out01.odm", {});
+    REQUIRE(pins.size() == 2);
+    CHECK(pins[0].text == "Velmistr: Zbrojmistr");
+    CHECK(pins[1].text == "Armsmaster - Grandmaster");
+    // A script's note with an entry of its own is one text, also when it holds the separator.
+    CHECK(OpenYAMM::Game::gameplayJournalMapNoteDisplayText("The ripe Cradle - north bank") == "Zrala kolebka");
+    CHECK(OpenYAMM::Game::gameplayJournalMapNoteDisplayText("A quest pin") == "A quest pin");
+    REQUIRE(activateLanguage(fs, EnglishLanguageId));
+    CHECK(OpenYAMM::Game::gameplayJournalMapPins(&campaign, "out01.odm", {})[0].text == "Armsmaster - Grandmaster");
 
     std::filesystem::remove_all(temporaryRoot);
 }
@@ -1859,4 +1962,89 @@ TEST_CASE("AssetFileSystem keeps ruleset and imported portraits together across 
         CHECK_FALSE(fs.readTextFile("Data/icons/med01-01.png"));
     }
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("a world whose world.yml says mount: on_request mounts only when requested or active (Kore)")
+{
+    const std::filesystem::path temporaryRoot = makeTemporaryRoot();
+    const std::filesystem::path assetRoot = temporaryRoot / "assets_dev";
+    writeTextFile(assetRoot / "engine" / "ui" / "engine_only.yml", "engine-only");
+    writeTextFile(assetRoot / "worlds" / "mm6" / "world.yml", "id: mm6\nname: MM6\n");
+    writeTextFile(assetRoot / "worlds" / "mm6" / "maps" / "oute3.odm", "mm6 map");
+    writeTextFile(assetRoot / "worlds" / "mm6" / "audio" / "mm6_sound.wav", "mm6 sound");
+    writeTextFile(assetRoot / "worlds" / "kore" / "world.yml", "id: kore\nname: Kore\nmount: on_request\n");
+    writeTextFile(assetRoot / "worlds" / "kore" / "maps" / "kr_p1.odm", "kore map");
+    writeTextFile(assetRoot / "worlds" / "kore" / "audio" / "kr_sound.wav", "kore sound");
+    // A world with another mount value, or none, mounts as every world.
+    writeTextFile(assetRoot / "worlds" / "plain" / "world.yml", "id: plain\nname: Plain\nmount: always\n");
+
+    const auto mounted = [&](const std::string &activeWorldId, const std::vector<std::string> &requested)
+    {
+        OpenYAMM::Engine::InstalledContentOptions options;
+        options.requestedWorlds = requested;
+        auto pAssets = std::make_unique<OpenYAMM::Engine::AssetFileSystem>();
+        REQUIRE(pAssets->initialize(temporaryRoot, assetRoot, OpenYAMM::Engine::AssetScaleTier::X1,
+            OpenYAMM::Engine::createUniformAssetScaleProfile(OpenYAMM::Engine::AssetScaleTier::X1), activeWorldId,
+            options));
+        return pAssets;
+    };
+
+    {
+        // By default it is absent: not among the worlds, its map and audio folders not merged.
+        const std::unique_ptr<OpenYAMM::Engine::AssetFileSystem> pDefault = mounted("mm6", {});
+        const std::vector<std::string> worlds = pDefault->enumerate("worlds");
+        CHECK(containsEntry(worlds, "mm6"));
+        CHECK(containsEntry(worlds, "plain"));
+        CHECK_FALSE(containsEntry(worlds, "kore"));
+        CHECK_FALSE(containsEntry(pDefault->enumerate("worlds/"), "kore"));
+        CHECK(pDefault->exists("maps/oute3.odm"));
+        CHECK_FALSE(pDefault->exists("maps/kr_p1.odm"));
+        CHECK(pDefault->exists("audio/mm6_sound.wav"));
+        CHECK_FALSE(pDefault->exists("audio/kr_sound.wav"));
+        // Nor its own files, though the development root is mounted whole.
+        CHECK(pDefault->exists("worlds/mm6/world.yml"));
+        CHECK_FALSE(pDefault->exists("worlds/kore/world.yml"));
+        CHECK_FALSE(pDefault->readTextFile("worlds/Kore/maps/kr_p1.odm").has_value());
+        CHECK(pDefault->enumerate("worlds/kore").empty());
+    }
+
+    {
+        // Requested (--mount-world kore): mounted beside the others.
+        const std::unique_ptr<OpenYAMM::Engine::AssetFileSystem> pRequested = mounted("mm6", {"Kore"});
+        CHECK(containsEntry(pRequested->enumerate("worlds"), "kore"));
+        CHECK(pRequested->exists("maps/kr_p1.odm"));
+        CHECK(pRequested->exists("audio/kr_sound.wav"));
+        CHECK(pRequested->exists("maps/oute3.odm"));
+        CHECK(pRequested->exists("worlds/kore/world.yml"));
+    }
+
+    {
+        // The active world always mounts (--world kore).
+        const std::unique_ptr<OpenYAMM::Engine::AssetFileSystem> pActive = mounted("kore", {});
+        CHECK(containsEntry(pActive->enumerate("worlds"), "kore"));
+        CHECK(pActive->exists("maps/kr_p1.odm"));
+    }
+
+    std::filesystem::remove_all(temporaryRoot);
+}
+
+TEST_CASE("the shipped worlds mount by default: none says mount: on_request")
+{
+    // Parity: every world folder of assets_dev mounts as before the switch (MM6 to MM9, Xeen, Hesper).
+    const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
+
+    for (const char *pWorld : {"mm6", "mm7", "mm8", "mm9", "xeen", "hesper"})
+    {
+        CAPTURE(pWorld);
+        std::ifstream manifest(sourceRoot / "assets_dev" / "worlds" / pWorld / "world.yml");
+        std::string line;
+        bool onRequest = false;
+
+        while (std::getline(manifest, line))
+        {
+            onRequest = onRequest || line.rfind("mount:", 0) == 0;
+        }
+
+        CHECK_FALSE(onRequest);
+    }
 }

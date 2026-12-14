@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,7 +25,8 @@ class SpriteFrameTable;
 struct ActorAttackTiming;
 struct ActorClipChoices;
 
-// Actor model bindings (worlds/<world>/models/actors.yml): the monster descriptors drawn as 3D models. Descriptors are
+// Actor model bindings (worlds/<world>/models/actors.yml, and a layer's engine/layers/<id>/actors.yml, bound as a
+// world's that is never the active one): the monster descriptors drawn as 3D models. Descriptors are
 // global, so every mounted world contributes its bindings to all worlds (an MM9 map spawning an MM6 monster shows the
 // MM6 model). A world binds a descriptor once; the active world's binding replaces another world's, and two other
 // worlds binding one descriptor is an error. Loading only indexes the entries: WorldFxSystem builds a binding (loads
@@ -36,8 +38,9 @@ public:
     {
         YAML::Node node;
         std::string manifestPath;
-        // The manifest's `attack_timing: clip`: its models' clips are their monsters' native attack timing (an attack
-        // lasts its clip and applies at the clip's impact key), not the rows' sprites (boundClips).
+        // The manifest's `attack_timing: clip`, or the entry's own `attack_timing` (which wins): its model's clips are
+        // its monster's attack timing (an attack lasts its clip and applies at the clip's impact key), not the row's
+        // sprites (boundClips).
         bool clipsTimeAttacks = false;
         // The manifest's `fidget_variants: true`: a fidget picks among the binding's `fidget` clip and its script clips
         // fidget<n> and search<n>, as MM9 picks among a model's Fidget* and Search* clips (fidgetClips).
@@ -144,6 +147,11 @@ float actorLaunchHeight(const MonsterTable &monsters, const SpriteFrameTable *pS
 
 // One attack role of a monster: the timing of its sprite (the native action's length and its contact frame, 0 without
 // one) unless its 3D model's clip times it (resolveActorAttackTiming; pModels null: models off).
+// Whether an actors.yml entry's clips time its attacks: its own `attack_timing` (Kore: a model whose clip times its
+// attack while its row borrows another monster's sprites, the Hatch Warden's Charge), else the file's (`fileTiming`,
+// sprite or clip). Empty for a value that is neither.
+std::optional<bool> actorEntryClipsTimeAttacks(const YAML::Node &entry, const std::string &fileTiming);
+
 ActorAttackTiming actorAttackTiming(const ActorModelManifest *pModels, int16_t monsterId,
     ActorModelManifest::AttackRole role, float spriteSeconds, float spriteImpactSeconds);
 

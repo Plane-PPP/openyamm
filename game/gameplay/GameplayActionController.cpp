@@ -4,6 +4,8 @@
 
 #include "game/audio/GameAudioSystem.h"
 #include "game/debug/GameplayDebugTrace.h"
+#include "game/gameplay/ClassAbilityCasts.h"
+#include "game/gameplay/ClassAbilityLooks.h"
 #include "game/gameplay/CorpseLootRuntime.h"
 #include "game/gameplay/GameplayActorHitFeedback.h"
 #include "game/gameplay/GameplayFxService.h"
@@ -20,8 +22,15 @@
 #include "game/mm9/Mm9HirelingTable.h"
 #include "game/party/PartySpellSystem.h"
 #include "game/party/SkillData.h"
+#include "game/party/SpellCooldowns.h"
 #include "game/party/SpellIds.h"
+#include "game/party/SpellSchool.h"
 #include "game/party/WorldSpells.h"
+#include "game/rules/ClassAbilities.h"
+#include "game/rules/ClassResources.h"
+#include "game/rules/ClassWeapons.h"
+#include "game/rules/CombatRules.h"
+#include "game/rules/SpellRules.h"
 #include "game/rules/GameRules.h"
 #include "game/rules/SoloTalents.h"
 #include "game/StringUtils.h"
@@ -227,7 +236,8 @@ MeleeHitStrength resolveMeleeHitStrength(
 }
 
 // Where and how the attacker's blow is drawn over the contact point: the weapon's class and element, from the
-// attacker's side of the party. Empty when the blow cannot face the camera.
+// attacker's side of the party; `runeAccents` adds the runes burning on the blow (ClassAbilityLooks::runeAccents).
+// Empty when the blow cannot face the camera.
 std::optional<MeleeContactEffectPlacement> placeMeleeBlow(
     const GameplayActionController::PartyAttackConfig &config,
     const Character &attacker,
@@ -235,7 +245,8 @@ std::optional<MeleeContactEffectPlacement> placeMeleeBlow(
     const GameplayActionController::PartyAttackActorFacts &target,
     const MeleeContact &contact,
     MeleeHitStrength strength,
-    bool missed)
+    bool missed,
+    const ElementalDamageBonuses &runeAccents = {})
 {
     const ItemDefinition *pWeapon = config.pItemTable != nullptr && attacker.equipment.mainHand != 0
             && !attacker.equipmentRuntime.mainHand.broken
@@ -259,6 +270,7 @@ std::optional<MeleeContactEffectPlacement> placeMeleeBlow(
         config.pSpecialItemEnchantTable).maximum;
     weaponElements += ItemEnchantRuntime::characterWeaponDamageElements(
         attacker, CharacterAttackMode::Melee, config.pItemTable);
+    weaponElements += runeAccents;
     input.elements = meleeWeaponElementsFor(weaponElements);
     input.contact = {contact.point.x, contact.point.y, contact.point.z};
     input.viewer = {config.rangedSource.x, config.rangedSource.y, config.rangedSource.z};
@@ -861,17 +873,18 @@ int resolveMeleeAppliedDamage(
     additionalDamage.fire *= multiplier;
     additionalDamage.air *= multiplier;
     additionalDamage.water *= multiplier;
+    additionalDamage.earth *= multiplier;
     additionalDamage.body *= multiplier;
     additionalDamage.light *= multiplier;
     additionalDamage.dark *= multiplier;
     additionalDamage.fire += attack.rulesElementalDamage.fire;
     additionalDamage.air += attack.rulesElementalDamage.air;
     additionalDamage.water += attack.rulesElementalDamage.water;
+    additionalDamage.earth += attack.rulesElementalDamage.earth;
     additionalDamage.body += attack.rulesElementalDamage.body;
     additionalDamage.light += attack.rulesElementalDamage.light;
     additionalDamage.dark += attack.rulesElementalDamage.dark;
-    elementalDamage = additionalDamage.fire + additionalDamage.air + additionalDamage.water + additionalDamage.body
-        + additionalDamage.light + additionalDamage.dark;
+    elementalDamage = additionalDamage.total();
 
     // A world enchantment's bonus against its monsters (Hesper's Kreegan-bane).
     if (attacker.meleeWeaponEnchant.bonusAgainst(target.monsterId))
@@ -881,6 +894,12 @@ int resolveMeleeAppliedDamage(
 
     MonsterDamageHit hit = {};
     hit.amount = appliedDamage * multiplier;
+    // Rules whose hit holds its elements (Standard: the base is the rest) count the rules' elements in it too (a Fire
+    // Rune's fire); MAW resists them apart and adds them later.
+    if (gameRulesFor(config.pParty).combat.addsWeaponElementalDamage())
+    {
+        hit.amount += attack.rulesElementalDamage.total();
+    }
     hit.type = attack.damageType;
     hit.weaponElements = additionalDamage;
     hit.resistances = MonsterDamageResistances{
@@ -904,6 +923,281 @@ int resolveMeleeAppliedDamage(
     hit.targetCurrentHp = target.currentHp;
     hit.pRng = &rng;
     return gameRulesFor(config.pParty).combat.damageToMonster(hit);
+}
+
+// A class ability's sound where it happens (ClassAbilityLooks.h), in the attacker's game as the blow's own sounds.
+void playClassLookSound(const GameplayActionController::PartyAttackConfig &config, uint32_t soundId, float x, float y,
+    float z)
+{
+    if (config.pRuntime != nullptr && config.pRuntime->audioSystem() != nullptr)
+    {
+        config.pRuntime->audioSystem()->playSound(
+            soundId, GameAudioSystem::PlaybackGroup::World, GameAudioSystem::WorldPosition{x, y, z});
+    }
+}
+
+// Cleave's and Thunder Rune's strikes (ClassAbilities.h) after a blow of the attacker's landed on `target`: a running
+// Cleave strikes the nearest hostile monsters beside the target (within its radius of it) with its share of the blow
+// and uses one of its blows; a burning Thunder Rune's lightning strikes the nearest other one within its reach of the
+// target with its share, as Air. Each goes through the world's melee damage after the monster's resistances (a co-op
+// guest's replica asks its host), without a hit reaction, and counts as a talent's extra blow for the class bar.
+// The Jarl's knockback (ClassWeapons.h, CLASSES.md "Knockback on every blow"): a blow of a hand holding a mace shoves
+// the monster back, never out of its own melee reach of the party (nor the party's), with the ordinary hit-reaction
+// rules; a boss half as far. A critical blow may first interrupt its wind-up, by the rules' limit (MAW: the paralysis
+// group's diminishing returns; Standard: a cooldown per monster), never a boss's.
+void knockBackClassBlow(
+    const GameplayActionController::PartyAttackConfig &config,
+    const Character &attacker,
+    const GameplayActionController::PartyAttackActorFacts &target,
+    bool critical)
+{
+    const ClassKnockback *pKnockback = ClassWeapons::knockback(attacker, config.pItemTable);
+
+    if (pKnockback == nullptr || config.pWorldRuntime == nullptr || config.pParty == nullptr)
+    {
+        return;
+    }
+
+    IGameplayWorldRuntime &world = *config.pWorldRuntime;
+    const GameRules &rules = gameRulesFor(config.pParty);
+    GameplayRuntimeActorState actor = {};
+
+    if (!world.actorRuntimeState(target.actorIndex, actor) || actor.isDead)
+    {
+        return;
+    }
+
+    // A boss as the other class abilities read one: the boss modifier, a boss affix, or the rules' immunity.
+    const MonsterModifierSet *pModifiers =
+        config.pMonsterTable != nullptr ? config.pMonsterTable->findModifiers(actor.monsterId) : nullptr;
+    const bool boss = (pModifiers != nullptr && pModifiers->boss) || actor.rulesetFacts.bossAffix != 0
+        || rules.spells.ignoresCrowdControl(actor.rulesetFacts);
+
+    if (critical && !boss
+        && (actor.animationState == ActorAiAnimationState::AttackMelee
+            || actor.animationState == ActorAiAnimationState::AttackRanged))
+    {
+        CrowdControlCast interrupt = {};
+        interrupt.pCaster = &attacker;
+        interrupt.targetLevel = actor.rulesetFacts.level;
+        interrupt.pTargetFacts = &actor.rulesetFacts;
+        interrupt.targetKey = mapActorKey(world.mapName(), target.actorIndex);
+        interrupt.partySize = config.pParty->memberCount();
+        interrupt.nowSeconds = double(world.gameMinutes()) * 2.0;
+
+        if (const std::optional<float> cooldown = rules.spells.classAbilityInterruptCooldown(
+                interrupt, pKnockback->interruptStandardCooldownSeconds, pKnockback->interruptMawSeconds))
+        {
+            world.interruptActorWindUp(target.actorIndex, *cooldown);
+        }
+    }
+
+    const std::optional<float> reach = world.actorPartyMeleeReach(target.actorIndex);
+    const float deltaX = actor.preciseX - config.partyPosition.x;
+    const float deltaY = actor.preciseY - config.partyPosition.y;
+    const float deltaZ = actor.preciseZ - config.partyPosition.z;
+    const float distance = std::sqrt(deltaX * deltaX + deltaY * deltaY);
+
+    if (!reach || distance <= 0.01f)
+    {
+        return;
+    }
+
+    // Monster and party reach each other within a distance between their centres (the gap the AI measures, height
+    // included); the push is horizontal, so it keeps within that distance's horizontal part.
+    const float keep = std::min(*reach, float(actor.radius) + CharacterMeleeAttackDistance);
+    const float horizontalKeep = std::sqrt(std::max(0.0f, keep * keep - deltaZ * deltaZ));
+    const float push = ClassWeapons::pushDistance(*pKnockback, horizontalKeep, distance, boss);
+
+    if (push > 0.0f)
+    {
+        world.pushActor(target.actorIndex, deltaX / distance, deltaY / distance, push, ActorPushStagger::Normal);
+
+        // Its look: dust kicked up under the monster along the push (with the hit effects), and a thump (with the hit
+        // feedback).
+        if (config.pRuntime != nullptr && config.pRuntime->settingsSnapshot().meleeHitEffects)
+        {
+            const float yaw = std::atan2(deltaY, deltaX);
+            config.pRuntime->fxService().queueWorldEffect(std::string(ClassAbilityLooks::KnockbackEffectId),
+                {actor.preciseX, actor.preciseY, actor.preciseZ}, {0.0f, 0.0f, std::sin(yaw * 0.5f),
+                    std::cos(yaw * 0.5f)}, ClassAbilityLooks::knockbackScale(float(actor.height)));
+        }
+
+        if (config.pRuntime != nullptr && config.pRuntime->settingsSnapshot().meleeHitFeedback)
+        {
+            playClassLookSound(config, ClassAbilityLooks::KnockbackSoundId, actor.preciseX, actor.preciseY,
+                actor.preciseZ + float(actor.height) * 0.3f);
+        }
+    }
+}
+
+void strikeClassAbilityFollowUps(
+    const GameplayActionController::PartyAttackConfig &config,
+    size_t attackerMemberIndex,
+    Character &attacker,
+    const GameplayActionController::PartyAttackActorFacts &target,
+    const CharacterAttackResult &blow,
+    std::mt19937 &rng)
+{
+    const float cleaveShare = ClassAbilities::cleaveShare(attacker);
+    const float runeShare = ClassAbilities::thunderRuneShare(attacker);
+
+    if ((cleaveShare <= 0.0f && runeShare <= 0.0f) || config.pWorldRuntime == nullptr || blow.damage <= 0)
+    {
+        return;
+    }
+
+    IGameplayWorldRuntime &world = *config.pWorldRuntime;
+    // The living hostile monsters within `radius` of the target, nearest first; `taken` are left out.
+    const auto nearTarget = [&config, &world, &target](float radius, const std::vector<size_t> &taken)
+    {
+        std::vector<std::pair<float, GameplayActionController::PartyAttackActorFacts>> found;
+
+        for (const size_t index : world.collectMapActorIndicesWithinRadius(target.position.x, target.position.y,
+                 target.position.z, radius, false, target.position.x, target.position.y, target.position.z))
+        {
+            const std::optional<GameplayActionController::PartyAttackActorFacts> facts =
+                resolveUsableActorTarget(config, index, false);
+
+            if (index == target.actorIndex || !facts || !facts->hostileToParty || facts->currentHp <= 0
+                || std::find(taken.begin(), taken.end(), index) != taken.end())
+            {
+                continue;
+            }
+
+            found.emplace_back(std::hypot(facts->position.x - target.position.x,
+                facts->position.y - target.position.y), *facts);
+        }
+
+        std::sort(found.begin(), found.end(), [](const auto &left, const auto &right)
+            { return left.first < right.first; });
+        std::vector<GameplayActionController::PartyAttackActorFacts> actors;
+
+        for (auto &entry : found)
+        {
+            actors.push_back(std::move(entry.second));
+        }
+
+        return actors;
+    };
+    const auto strike = [&config, &world, &attacker, &rng](
+                            const GameplayActionController::PartyAttackActorFacts &other,
+                            const CharacterAttackResult &part)
+    {
+        int elementalDamage = 0;
+        const int damage = resolveMeleeAppliedDamage(config, attacker, other, part, rng, elementalDamage);
+
+        if (!GameplayCombatController::partyHitLands(damage, false))
+        {
+            return false;
+        }
+
+        const int beforeHp = other.currentHp;
+
+        if (!world.applyPartyAttackMeleeDamage(other.actorIndex, damage, toRuntimeWorldPoint(config.partyPosition),
+                part.shieldTier, part.shieldModifiers, false, false, 0))
+        {
+            return false;
+        }
+
+        const std::optional<GameplayPartyAttackActorFacts> after = world.partyAttackActorFacts(other.actorIndex, false);
+        ClassResources::blowLanded(attacker, config.pItemTable, 0.0f, beforeHp > 0 && after && after->currentHp <= 0,
+            true);
+        return true;
+    };
+    const auto scaled = [](int value, float share)
+    {
+        return int(std::lround(float(value) * share));
+    };
+    std::vector<size_t> struck;
+
+    if (cleaveShare > 0.0f)
+    {
+        // The blow's roll and its rules' elements at the share; no late damage, no second roll of the enchantments.
+        CharacterAttackResult part = blow;
+        part.damage = std::max(1, scaled(blow.damage, cleaveShare));
+        part.rulesWeaponElements = true;
+        part.rulesLateDamage = {};
+        part.criticalDamage = false;
+        part.stunTarget = false;
+        ElementalDamageBonuses &elements = part.rulesElementalDamage;
+        elements.fire = scaled(elements.fire, cleaveShare);
+        elements.air = scaled(elements.air, cleaveShare);
+        elements.water = scaled(elements.water, cleaveShare);
+        elements.earth = scaled(elements.earth, cleaveShare);
+        elements.body = scaled(elements.body, cleaveShare);
+        elements.light = scaled(elements.light, cleaveShare);
+        elements.dark = scaled(elements.dark, cleaveShare);
+        const std::vector<GameplayActionController::PartyAttackActorFacts> beside =
+            nearTarget(ClassAbilities::cleaveRadius(attacker), struck);
+
+        for (size_t index = 0; index < beside.size() && int(index) < ClassAbilities::cleaveTargets(attacker); ++index)
+        {
+            // Each monster the blow sweeps into shows the weapon's own blow and what it is made of (its look).
+            if (strike(beside[index], part))
+            {
+                if (const std::optional<MeleeContact> contact = resolveMeleeContact(config, beside[index]))
+                {
+                    queueMeleeContactParticles(config, beside[index], *contact, MeleeHitStrength::Normal);
+
+                    if (const std::optional<MeleeContactEffectPlacement> swipe = placeMeleeBlow(config, attacker,
+                            attackerMemberIndex, beside[index], *contact, MeleeHitStrength::Normal, false))
+                    {
+                        queueMeleeBlowEffects(config, *swipe);
+                    }
+                }
+            }
+
+            struck.push_back(beside[index].actorIndex);
+        }
+
+        ClassAbilities::cleaveBlowUsed(attacker);
+    }
+
+    if (runeShare > 0.0f)
+    {
+        // The lightning alone: Air at the share of the blow's roll, struck as the rune's own spell row (its hit is
+        // class-ability damage: the rules' spell leech and hit text, its kill counted as a spell's).
+        const std::vector<GameplayActionController::PartyAttackActorFacts> jump =
+            nearTarget(ClassAbilities::thunderRuneRadius(attacker), {});
+        const uint32_t runeId = spellIdValue(SpellId::RunesThunderRune);
+        const SkillMastery mastery = ClassAbilities::skillMastery(attacker, runeId);
+        const uint32_t level = ClassAbilities::skillLevel(attacker, runeId);
+
+        // No other monster within its reach: the lightning strikes the struck monster itself, for its lone share
+        // (phase 7's ruling, 2026-12-12), a hit of its own outside the class bonus cap, as the jump is.
+        if (jump.empty())
+        {
+            const float loneShare = ClassAbilities::thunderRuneLoneShare(attacker);
+            const std::optional<GameplayPartyAttackActorFacts> after =
+                world.partyAttackActorFacts(target.actorIndex, false);
+
+            if (loneShare > 0.0f && after && after->currentHp > 0)
+            {
+                world.applyPartySpellToActor(target.actorIndex, runeId, level, mastery,
+                    std::max(1, scaled(blow.damage, loneShare)), config.partyPosition.x, config.partyPosition.y,
+                    config.partyPosition.z, uint32_t(attackerMemberIndex), false);
+            }
+            return;
+        }
+
+        // One nearby enemy per Runes mastery rank. Every arc starts at the original target.
+        const size_t count = std::min(jump.size(), size_t(mastery));
+        const int damage = std::max(1, scaled(blow.damage, runeShare));
+        const GameplayActionController::WorldPoint from = actorRangedTargetPoint(target);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const GameplayActionController::PartyAttackActorFacts &other = jump[i];
+            if (world.applyPartySpellToActor(other.actorIndex, runeId, level, mastery, damage,
+                    config.partyPosition.x, config.partyPosition.y, config.partyPosition.z,
+                    uint32_t(attackerMemberIndex), false) && config.pRuntime != nullptr)
+            {
+                const GameplayActionController::WorldPoint to = actorRangedTargetPoint(other);
+                config.pRuntime->fxService().queueSpellJump(
+                    runeId, {from.x, from.y, from.z}, other.actorIndex, {to.x, to.y, to.z});
+            }
+        }
+    }
 }
 
 std::mt19937 buildPartyAttackRng(
@@ -966,6 +1260,7 @@ BattleOrderSituation battleOrderSituation(
     {
         situation.spellPoints = pMember->spellPoints;
         situation.maximumSpellPoints = party.reachableMaximumSpellPoints(memberIndex);
+        situation.classBarShare = ClassResources::share(*pMember);
         const int maximumHealth = party.reachableMaximumHealth(memberIndex);
 
         if (maximumHealth > 0)
@@ -985,7 +1280,8 @@ bool castableOrderSpell(
     size_t memberIndex,
     const Character &member,
     const BattleOrder &order,
-    const BattleOrderSituation &situation)
+    const BattleOrderSituation &situation,
+    const std::optional<GameplayActionController::PartyAttackActorFacts> &target)
 {
     if (config.pParty == nullptr || config.pSpellTable == nullptr || config.pRuntime == nullptr
         || config.pSpellService == nullptr)
@@ -1004,9 +1300,54 @@ bool castableOrderSpell(
     const Party &party = *config.pParty;
     const std::optional<uint32_t> manaCost = PartySpellSystem::manaCost(party, member, *config.pSpellTable, spellId);
 
+    // Not on its cooldown (the Summoner's spells, the class abilities), a class ability's effect over and its bar able
+    // to pay, and nothing else the rules refuse: a cast refused would use the press and leave the orders below unrun.
     if ((manaCost && !party.canSpendSpellPoints(memberIndex, int(*manaCost)))
-        || party.rules().spells.castRefusal(party, memberIndex, spellId).has_value()
+        || PartySpellSystem::readinessRefusal(party, memberIndex, *pSpellEntry).has_value()
         || !battleOrderConditionsHold(order, situation, manaCost.value_or(0)))
+    {
+        return false;
+    }
+
+    if (spellId == spellIdValue(SpellId::FingerOfDeath))
+    {
+        const std::optional<size_t> locked = config.pRuntime->viewModelLink().fingerTarget;
+        if (!target || (locked && *locked != target->actorIndex) || !config.pWorldRuntime)
+        {
+            return false;
+        }
+        const auto odds = PartySpellSystem::fingerOfDeathPreview(
+            party, memberIndex, *config.pWorldRuntime, target->actorIndex);
+        return odds && odds->fatalChance() > 0;
+    }
+
+    if (spellId == spellIdValue(SpellId::RingOfFire))
+    {
+        const CharacterSkill *pFire = member.findSkill("FireMagic");
+        if (!pFire || !situation.targetDistance
+            || *situation.targetDistance > PartySpellSystem::ringOfFireRadius(pFire->mastery))
+        {
+            return false;
+        }
+    }
+
+    if (spellId == spellIdValue(SpellId::MoonRay) && !target)
+    {
+        return false;
+    }
+
+    // A class ability with a reach of its own (Thunder Bolt) waits for a monster within it: its cast would be refused.
+    if (const float range = ClassAbilities::targetRange(member, spellId);
+        range > 0.0f && (!situation.targetDistance || *situation.targetDistance > range))
+    {
+        return false;
+    }
+
+    // Thunderclap waits for a hostile monster in its cone along the view: its cast would be refused.
+    if (spellId == spellIdValue(SpellId::RunesThunderclap) && config.pWorldRuntime != nullptr
+        && !thunderclapFindsMonster(member, *config.pWorldRuntime, config.pWorldRuntime->partyX(),
+            config.pWorldRuntime->partyY(), config.pWorldRuntime->partyFootZ(),
+            config.pWorldRuntime->gameplayCameraYawRadians()))
     {
         return false;
     }
@@ -1353,7 +1694,7 @@ std::optional<size_t> nextBattleOrder(
             applies = config.useTalentOrder && battleOrderConditionsHold(order, facts.situation);
             break;
         case BattleOrderKind::Spell:
-            applies = castableOrderSpell(config, memberIndex, member, order, facts.situation);
+            applies = castableOrderSpell(config, memberIndex, member, order, facts.situation, facts.target);
             break;
         case BattleOrderKind::Potion:
             break;
@@ -1369,7 +1710,8 @@ std::optional<size_t> nextBattleOrder(
 }
 } // namespace
 
-std::optional<std::string> GameplayActionController::attackOrderSpell(const PartyAttackConfig &config)
+std::optional<std::string> GameplayActionController::attackOrderSpell(
+    const PartyAttackConfig &config, std::optional<size_t> &targetActorIndex)
 {
     const Party *pParty = config.pParty;
     const Character *pMember = pParty != nullptr && pParty->activeHireling() == nullptr ? pParty->activeMember()
@@ -1382,6 +1724,7 @@ std::optional<std::string> GameplayActionController::attackOrderSpell(const Part
 
     const size_t memberIndex = pParty->activeMemberIndex();
     const AttackOrderFacts facts = attackOrderFacts(config, *pParty, memberIndex, *pMember);
+    targetActorIndex = facts.target ? std::optional<size_t>(facts.target->actorIndex) : std::nullopt;
 
     for (std::optional<size_t> index = nextBattleOrder(config, memberIndex, *pMember, facts, 0); index;
          index = nextBattleOrder(config, memberIndex, *pMember, facts, *index + 1))
@@ -1668,7 +2011,15 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
 
     Character *pAttacker = party.activeMember();
 
-    if ((pAttacker == nullptr || !GameMechanics::canTakeGameplayAction(*pAttacker))
+    // A Whirlwind spin strikes for its spinning member whatever the recovery (a solo run's one character).
+    if (config.whirlwindSpin)
+    {
+        if (pAttacker == nullptr || !GameMechanics::canAct(*pAttacker))
+        {
+            return result;
+        }
+    }
+    else if ((pAttacker == nullptr || !GameMechanics::canTakeGameplayAction(*pAttacker))
         && party.switchToNextReadyMember())
     {
         if (party.activeHireling() != nullptr)
@@ -1679,7 +2030,8 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
         pAttacker = party.activeMember();
     }
 
-    if (pAttacker == nullptr || !GameMechanics::canTakeGameplayAction(*pAttacker))
+    if (pAttacker == nullptr
+        || !(config.whirlwindSpin ? GameMechanics::canAct(*pAttacker) : GameMechanics::canTakeGameplayAction(*pAttacker)))
     {
         return result;
     }
@@ -1764,13 +2116,23 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
         return result;
     }
 
+    // The Marksman shoots point-blank unless wielding a quest weapon. An explicit shot still takes priority.
+    const bool classPrefersBow = ClassWeapons::prefersBow(*pAttacker, config.pItemTable);
+
     if (config.talentShot)
     {
         orderedMode = shootingAttackMode(attackProfile, eyeUnderWater);
     }
-    else if (config.preferBow)
+    else if (config.preferBow || (classPrefersBow && (!orderedMode || *orderedMode == CharacterAttackMode::Melee)))
     {
-        orderedMode = GameMechanics::soloBowShotMode(attackProfile, eyeUnderWater);
+        if (const std::optional<CharacterAttackMode> shot = GameMechanics::soloBowShotMode(attackProfile, eyeUnderWater))
+        {
+            orderedMode = shot;
+        }
+        else if (config.preferBow)
+        {
+            orderedMode = std::nullopt;
+        }
     }
 
     if (!orderedMode && pAttacker->battleOrderFallback == BattleOrderFallback::Hold && !talentBlow)
@@ -1784,7 +2146,7 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
     // A destructible under the crosshair in blow reach takes a blow, as a hostile there would.
     CharacterAttackMode attackMode = orderedMode.value_or(
         choosePartyAttackMode(attackProfile, targetInMeleeRange || worldTargetInMeleeRange, eyeUnderWater));
-    if (config.preferMelee && !config.talentShot && attackMode == CharacterAttackMode::Bow)
+    if (config.preferMelee && !config.talentShot && !classPrefersBow && attackMode == CharacterAttackMode::Bow)
     {
         attackMode = CharacterAttackMode::Melee;
     }
@@ -1901,6 +2263,10 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
     {
         gameRulesFor(config.pParty).combat.resolveCharacterAttack(shot, attackContext);
 
+        // A class bar's built-in bonuses (ClassResources.h, the Barbarian's rage): harder blows for the points held,
+        // and a quicker recovery from a threshold, under every ruleset.
+        ClassResources::applyBuiltInBonuses(*pAttacker, shot);
+
         if (config.talentShare != 1.0f && shot.damage > 0)
         {
             const auto scaled = [&config](int value)
@@ -1910,6 +2276,7 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
             shot.damage = scaled(shot.damage);
             shot.minimumDamage = scaled(shot.minimumDamage);
             shot.maximumDamage = scaled(shot.maximumDamage);
+            shot.infusionDamage = int(std::lround(shot.infusionDamage * config.talentShare));
         }
 
         if (shot.canAttack && shot.mode != CharacterAttackMode::Melee
@@ -1919,6 +2286,7 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
             shot.damage /= 2;
             shot.minimumDamage /= 2;
             shot.maximumDamage /= 2;
+            shot.infusionDamage /= 2;
         }
     };
     finishAttack(attack);
@@ -2005,7 +2373,24 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
                 hit.pWorld = config.pWorldRuntime;
                 hit.targetActorIndex = target->actorIndex;
                 hit.extraBlow = config.talentExtraBlow;
+                hit.noRage = config.whirlwindSpin;
                 gameRulesFor(config.pParty).combat.applyPartyHitEffects(party, hit);
+                // A blow an energy shield took whole cost the monster no HP.
+                const bool dealtDamage = killed || (afterTarget && afterTarget->currentHp < beforeHp);
+                ClassResources::blowLanded(*pAttacker, party.itemTable(), hit.recoverySeconds, killed,
+                    config.talentExtraBlow || config.whirlwindSpin, dealtDamage);
+
+                // A class ability's strikes on the monsters near the target (Cleave, Thunder Rune): the member's own
+                // blows only, not a talent's extra one nor a spin's.
+                if (!config.talentExtraBlow && !config.whirlwindSpin)
+                {
+                    strikeClassAbilityFollowUps(config, actingMemberIndex, *pAttacker, *target, attack, rng);
+
+                    if (!killed)
+                    {
+                        knockBackClassBlow(config, *pAttacker, *target, attack.criticalDamage);
+                    }
+                }
 
                 // A solo run's ordinary blow that hits takes the talents' cooldown_per_hit off (Multishot), and
                 // cooldown_per_crit when it is critical (Power Shot).
@@ -2030,8 +2415,17 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
                     const MeleeHitStrength strength =
                         resolveMeleeHitStrength(*target, attack, appliedDamage, killed);
                     queueMeleeContactParticles(config, *target, *contact, strength);
+                    // A burning Thunder Rune shows on the blow as its lightning and is heard over the struck
+                    // material as its crack.
+                    const ElementalDamageBonuses runeAccents = ClassAbilityLooks::runeAccents(*pAttacker, attack);
                     const std::optional<MeleeContactEffectPlacement> blow = placeMeleeBlow(
-                        config, *pAttacker, actingMemberIndex, *target, *contact, strength, false);
+                        config, *pAttacker, actingMemberIndex, *target, *contact, strength, false, runeAccents);
+
+                    if (runeAccents.air > 0)
+                    {
+                        playClassLookSound(config, ClassAbilityLooks::ThunderRuneHitSoundId, contact->point.x,
+                            contact->point.y, contact->point.z);
+                    }
 
                     if (blow)
                     {
@@ -2210,11 +2604,19 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
             rangedTarget = config.rayRangedTarget;
         }
 
-        const WorldPoint rangedSource = offsetPartyProjectileSourceForMember(
+        WorldPoint rangedSource = offsetPartyProjectileSourceForMember(
             config,
             rangedTarget,
             actingMemberIndex,
             party.members().size());
+
+        const auto muzzle = attack.mode == CharacterAttackMode::Blaster && config.pRuntime != nullptr
+                && config.pWorldRuntime != nullptr && config.pRuntime->soloHud()
+            ? config.pRuntime->fxService().blasterSource(*config.pWorldRuntime) : std::nullopt;
+        if (muzzle)
+        {
+            rangedSource = {muzzle->x, muzzle->y, muzzle->z};
+        }
 
         if (attack.mode == CharacterAttackMode::DragonBreath)
         {
@@ -2327,6 +2729,8 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
                 .shieldTier = attack.shieldTier,
                 .shieldModifiers = attack.shieldModifiers,
                 .weakerOfPhysicalAndFire = attack.fireArrow,
+                .infusionDamage = attack.infusionDamage,
+                .infusionType = attack.infusionType,
                 .explosionRadius = attack.explosiveArrow
                     ? GameplayProjectileService::spellImpactDamageRadius(uint32_t(SpellId::Fireball))
                     : 0.0f,
@@ -2378,8 +2782,8 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
                             + (arrowsPerHeading > 1 ? (float(copy) - float(arrowsPerHeading - 1) * 0.5f) : 0.0f)
                                 * PairOffsetRadians;
                         const float arrows = float(attack.projectileCount) * float(arrowsPerHeading);
-                        const float across = (float(projectileIndex * arrowsPerHeading + copy) - (arrows - 1) * 0.5f)
-                            * SourceSpacing;
+                        const float across = muzzle ? 0.0f
+                            : (float(projectileIndex * arrowsPerHeading + copy) - (arrows - 1) * 0.5f) * SourceSpacing;
                         projectileRequest.source = toRuntimeWorldPoint(WorldPoint{
                             .x = rangedSource.x + std::sin(aimYawRadians) * across,
                             .y = rangedSource.y - std::cos(aimYawRadians) * across,
@@ -2391,6 +2795,10 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
                             .z = rangedTarget.z,
                         });
                         projectileRequest.damage = damageDistribution(rng);
+                        // The infusion keeps its share of the arrow's own roll.
+                        projectileRequest.infusionDamage = attack.damage > 0
+                            ? int(std::lround(double(attack.infusionDamage) * projectileRequest.damage / attack.damage))
+                            : 0;
                         attacked = config.pWorldRuntime->spawnPartyAttackProjectile(projectileRequest) || attacked;
                     }
                 }
@@ -2406,13 +2814,15 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
                         rangedTarget,
                         actingMemberIndex + projectileIndex,
                         party.members().size() + attack.projectileCount - 1);
-                    projectileRequest.source = toRuntimeWorldPoint(secondSource);
+                    projectileRequest.source = toRuntimeWorldPoint(muzzle ? rangedSource : secondSource);
                     // Each further arrow rolls its own damage and crit, as a fanned volley's arrows do.
                     CharacterAttackResult arrow = buildRangedReleaseAttack(attack.mode, attackProfile, rng);
                     GameMechanics::applyExplosiveArrows(*pAttacker, arrow);
                     finishAttack(arrow);
                     projectileRequest.damage = arrow.damage;
                     projectileRequest.critical = arrow.criticalDamage;
+                    projectileRequest.infusionDamage = arrow.infusionDamage;
+                    projectileRequest.infusionType = arrow.infusionType;
                     attacked = config.pWorldRuntime->spawnPartyAttackProjectile(projectileRequest) || attacked;
                 }
 
@@ -2517,14 +2927,17 @@ GameplayActionController::PartyAttackExecutionResult GameplayActionController::e
             party.refreshDerivedState();
         }
 
-        if (!(config.swingSoundPlayed && attack.mode == CharacterAttackMode::Melee) && !config.talentExtraBlow)
+        // A spin's blow sounds only where it lands: each monster struck is heard (the spin's whoosh is the swing).
+        if (config.whirlwindSpin ? attacked
+                                 : !(config.swingSoundPlayed && attack.mode == CharacterAttackMode::Melee)
+                    && !config.talentExtraBlow)
         {
             playPartyAttackSound(config, *pAttacker, attack);
         }
 
-        if (config.talentExtraBlow)
+        if (config.talentExtraBlow || config.whirlwindSpin)
         {
-            // The talent's first blow paid the recovery.
+            // The talent's first blow paid the recovery; a spin's costs none (the turn-based spin pays it whole).
         }
         else if (config.pRuntime != nullptr && config.pRuntime->turnBasedCombatRuntime().active())
         {
@@ -2832,8 +3245,12 @@ GameplayActionController::PartyUpkeepResult GameplayActionController::executePar
             const std::optional<uint32_t> manaCost =
                 PartySpellSystem::manaCost(party, member, *config.pSpellTable, spellId);
 
+            // A spell on its cooldown, or a class ability whose effect runs or whose bar cannot pay, waits its time.
             if (!battleOrderConditionsHold(order, situation, manaCost.value_or(0))
-                || !PartySpellSystem::worldAllowsSpell(party, *config.pWorldRuntime, spellId))
+                || !PartySpellSystem::worldAllowsSpell(party, *config.pWorldRuntime, spellId)
+                || spellCooldownRemaining(member, spellId) > 0.0f
+                || (isClassAbilitySpell(spellId)
+                    && PartySpellSystem::readinessRefusal(party, memberIndex, *pSpellEntry).has_value()))
             {
                 continue;
             }

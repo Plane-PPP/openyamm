@@ -9,6 +9,9 @@
 
 namespace OpenYAMM::Game
 {
+// The ? the journal map draws over a house door with a quest hand-in (engine/icons_x2), tinted by questMarkerColorAbgr.
+inline constexpr const char *QuestMarkerHudTextureName = "quest-marker";
+
 inline std::string_view questMarkerTextureName(Mm9QuestMarkerState state)
 {
     if (state == Mm9QuestMarkerState::Available)

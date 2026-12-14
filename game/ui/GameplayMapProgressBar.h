@@ -22,6 +22,11 @@ void renderHud(GameplayScreenRuntime &context, int width, int height);
 // The tabs' bounds (left, top, right, bottom) while they show: a solo run's status plate rises above them, and its
 // buff rows move down under the tab.
 std::optional<std::array<float, 4>> tabBounds(GameplayScreenRuntime &context, int width, int height);
+// Whether a tap or click on the tabs gathers the loot as the Gather Loot key does (rules that gather it, MAW): the
+// kills and crafting items come to the party, and on a cleared map everything is looted. A touch player's way to it.
+bool gathersOnTap(const GameplayScreenRuntime &context);
+// Whether the point is on the tabs while they gather on a tap.
+bool gatherTabAt(GameplayScreenRuntime &context, int width, int height, float x, float y);
 
 // The hover popup over the channel or a tab: its title and body lines, and the rect it rises above.
 struct Popup
@@ -44,5 +49,8 @@ std::string percentText(double percent);
 std::string tabText(const RulesetMapProgress &progress, bool percentOnly);
 // The popup's body lines, one per line.
 std::string popupBody(const RulesetMapProgress &progress);
+// Whether the journal map marks the map's living counted monsters as red dots: once fewer than 5 % of the counted are
+// left, and always the last two (a small map's 5 % is less than one monster). Hidden ones are never marked.
+bool showsRemainingMonsters(const RulesetMapProgress &progress);
 }
 }

@@ -22,7 +22,12 @@
 #include "game/tables/RosterTable.h"
 #include "game/tables/SpellTable.h"
 #include "game/party/SpellSchool.h"
+#include "game/rules/ArcaneSpellRules.h"
+#include "game/rules/ClassAbilities.h"
+#include "game/rules/ClassResources.h"
+#include "game/rules/ClassWeapons.h"
 #include "game/rules/GameRules.h"
+#include "game/rules/SummoningSpellRules.h"
 #include "game/party/SpellIds.h"
 #include "game/party/WorldSpells.h"
 #include "game/StringUtils.h"
@@ -430,6 +435,11 @@ uint32_t primaryStatWithMagicalBonus(uint32_t baseValue, int magicalBonus)
     return static_cast<uint32_t>(std::clamp<int64_t>(adjustedValue, 0, std::numeric_limits<int>::max()));
 }
 
+int guardianAngelGoldPercent(SkillMastery mastery)
+{
+    return mastery == SkillMastery::Grandmaster ? 90 : 50;
+}
+
 int currentMaximumHealth(const Character &member)
 {
     return Party::effectiveMaximumHealth(member);
@@ -465,11 +475,12 @@ void applyMagicalPrimaryStatResourceBonuses(
     member.magicalBonuses.maxSpellPoints += adjustedMaxSpellPoints - baseMaxSpellPoints;
 }
 
-// Negative HP stays: an unconscious member wakes only when healed above 0 (SKL-1).
+// Negative HP stays: an unconscious member wakes only when healed above 0 (SKL-1). A condition's lower maximum keeps
+// what the member has above it (GameMechanics::characterHealthCeiling).
 void clampCurrentResourcesToMaximum(Character &member)
 {
-    member.health = std::min(member.health, currentMaximumHealth(member));
-    member.spellPoints = std::clamp(member.spellPoints, 0, currentMaximumSpellPoints(member));
+    member.health = std::min(member.health, GameMechanics::characterHealthCeiling(member));
+    member.spellPoints = std::clamp(member.spellPoints, 0, GameMechanics::characterSpellPointsCeiling(member));
 }
 
 void grantSeedSkill(Character &character, const std::string &skillName, uint32_t level = 1)
@@ -490,9 +501,9 @@ void grantSeedSkill(Character &character, const std::string &skillName, uint32_t
     character.skills[skill.name] = skill;
 }
 
-const std::array<const char *, 12> &seedSpellSkillNames()
+const std::array<const char *, 13> &seedSpellSkillNames()
 {
-    static const std::array<const char *, 12> skillNames = {
+    static const std::array<const char *, 13> skillNames = {
         "FireMagic",
         "AirMagic",
         "WaterMagic",
@@ -502,6 +513,7 @@ const std::array<const char *, 12> &seedSpellSkillNames()
         "BodyMagic",
         "LightMagic",
         "DarkMagic",
+        "ArcaneMagic",
         "DarkElfAbility",
         "VampireAbility",
         "DragonAbility"
@@ -542,7 +554,7 @@ void grantAllSpellsForMagicSkill(Character &character, const std::string &skillN
         return;
     }
 
-    for (uint32_t spellId = spellRange->first; spellId <= spellRange->second; ++spellId)
+    for (const uint32_t spellId : schoolSpellIds(spellRange->first, spellRange->second))
     {
         character.learnSpell(spellId);
     }
@@ -565,7 +577,7 @@ void forgetAllSpellsForMagicSkill(Character &character, const std::string &skill
         return;
     }
 
-    for (uint32_t spellId = spellRange->first; spellId <= spellRange->second; ++spellId)
+    for (const uint32_t spellId : schoolSpellIds(spellRange->first, spellRange->second))
     {
         character.forgetSpell(spellId);
     }
@@ -1237,9 +1249,10 @@ bool isValidMonsterAttackTarget(const Character &member)
         && !member.conditions.test(static_cast<size_t>(CharacterCondition::Eradicated));
 }
 
-bool matchesMonsterAttackPreference(const Character &member, uint32_t preferenceFlag)
+// className: the member's class as the promotion quests see it (ClassSkillTable::promotionLineClassName), so a layer's
+// class counts as the base class of the line it follows (a Summoner as a Sorcerer, a Barbarian as a Knight).
+bool matchesMonsterAttackPreference(const Character &member, const std::string &className, uint32_t preferenceFlag)
 {
-    const std::string className = canonicalClassName(member.className.empty() ? member.role : member.className);
     const bool hasCharacterIdentity = member.characterDataId != 0;
     const std::string normalizedRole = toLowerCopy(member.role);
     const std::string normalizedClassName = toLowerCopy(className);
@@ -1485,6 +1498,14 @@ void resetMagicalState(Character &member)
     member.equippedLevelBonus = 0;
 }
 
+// A death empties the class bar and ends the class abilities' effects, as a rest does (WoW resets rage on death too):
+// a revived member starts empty.
+void emptyClassBarOnDeath(Character &member)
+{
+    member.classResource = 0.0f;
+    member.classAbilities = {};
+}
+
 void updateMemberIncapacitatedCondition(Character &member, bool preservationActive, float gameMinutes)
 {
     // HP never lifts Dead or Eradicated; only a revival or an explicit cure does.
@@ -1519,6 +1540,7 @@ void updateMemberIncapacitatedCondition(Character &member, bool preservationActi
         if (!member.conditions.test(deadIndex))
         {
             member.conditionStartGameMinutes[deadIndex] = std::max(0.0f, gameMinutes);
+            emptyClassBarOnDeath(member);
         }
         member.conditions.set(deadIndex);
         member.conditions.reset(static_cast<size_t>(CharacterCondition::Unconscious));
@@ -2761,6 +2783,18 @@ void Party::setLastOutdoorMapFileName(const std::string &mapFileName)
     m_lastOutdoorMapFileName = mapFileName;
 }
 
+void refreshDailySpellCasts(Character &caster, float gameMinutes)
+{
+    const int32_t today = ArcaneSpell::dailySpellDay(gameMinutes);
+
+    if (caster.dailySpellDay != today)
+    {
+        caster.dailySpellDay = today;
+        caster.armageddonCastsToday = 0;
+        caster.timeStopCastsToday = 0;
+    }
+}
+
 std::function<bool(const SpellEntry &)> spellKnownBy(const Character &character)
 {
     return [&character](const SpellEntry &entry)
@@ -2771,7 +2805,48 @@ std::function<bool(const SpellEntry &)> spellKnownBy(const Character &character)
 
 bool Character::knowsSpell(uint32_t spellId) const
 {
+    // Summoning and the class ability pages are known from their skill's mastery alone; a class ability also only
+    // where the rules offer it (ClassAbilities::offered: the Barbarian's page in a MAW solo run).
+    if (const std::optional<MasteryKnownSpell> known = masteryKnownSpell(spellId))
+    {
+        const CharacterSkill *pSkill = findSkillByCanonicalName(known->skillName);
+        return pSkill != nullptr && pSkill->level > 0 && pSkill->mastery >= known->mastery
+            && (!isClassAbilitySpell(spellId) || ClassAbilities::offered(boundGameRules(), spellId));
+    }
+
     return spellId != 0 && knownSpellIds.contains(spellId);
+}
+
+std::vector<uint32_t> Character::sortedKnownSpellIds() const
+{
+    std::vector<uint32_t> spells;
+
+    for (const uint32_t spellId : knownSpellIds)
+    {
+        if (!masteryKnownSpell(spellId))
+        {
+            spells.push_back(spellId);
+        }
+    }
+
+    const CharacterSkill *pSummoning = findSkillByCanonicalName("Summoning");
+
+    if (pSummoning != nullptr && pSummoning->level > 0)
+    {
+        const std::vector<uint32_t> summoning = summoningSpellsKnownAt(pSummoning->mastery);
+        spells.insert(spells.end(), summoning.begin(), summoning.end());
+    }
+
+    for (const uint32_t spellId : classAbilitySpellIds())
+    {
+        if (knowsSpell(spellId))
+        {
+            spells.push_back(spellId);
+        }
+    }
+
+    std::sort(spells.begin(), spells.end());
+    return spells;
 }
 
 bool Character::learnSpell(uint32_t spellId)
@@ -3134,6 +3209,8 @@ Party::Snapshot Party::characterSnapshot() const
     snapshot.monsterTargetSelectionCounter = m_monsterTargetSelectionCounter;
     snapshot.itemEffectElapsedGameSeconds = m_periodicEffectElapsedGameSeconds;
     snapshot.itemWeeklyEffectSequence = m_itemWeeklyEffectSequence;
+    snapshot.summonedPets = m_summonedPets;
+    snapshot.petMode = m_petMode;
     snapshot.lastFallDamageDistance = m_lastFallDamageDistance;
     snapshot.arcomageWinCount = m_arcomageWinCount;
     snapshot.arcomageLossCount = m_arcomageLossCount;
@@ -3157,9 +3234,19 @@ void Party::restoreSnapshot(const Snapshot &snapshot)
     campaign().restoreSnapshot(snapshot.campaign);
     m_waitingGivenItems = snapshot.waitingGivenItems;
 
+    // Saves from when Summoning required lessons may already qualify, even at the final promotion.
+    const auto catchUpSummoning = [this](Character &member)
+    {
+        if (m_pClassSkillTable != nullptr && member.findSkillByCanonicalName("Summoning") != nullptr)
+        {
+            ClassAbilities::grantMasteries(member, rules().skills, m_pClassSkillTable);
+        }
+    };
+
     for (Character &member : m_members)
     {
         applyCharacterIdentityFromDollTable(member, m_pCharacterDollTable);
+        catchUpSummoning(member);
         member.synchronizeInnateAbilitySpells();
         InventoryBags::restoreDefinitionGeometry(member, m_pItemTable, rules().items.bagCount(*this));
         initializePortraitRuntimeState(member);
@@ -3168,6 +3255,7 @@ void Party::restoreSnapshot(const Snapshot &snapshot)
     for (AdventurersInnMember &member : m_adventurersInnMembers)
     {
         applyCharacterIdentityFromDollTable(member.character, m_pCharacterDollTable);
+        catchUpSummoning(member.character);
         member.character.synchronizeInnateAbilitySpells();
         InventoryBags::restoreDefinitionGeometry(member.character, m_pItemTable, rules().items.bagCount(*this));
         initializePortraitRuntimeState(member.character);
@@ -3216,7 +3304,14 @@ void keepUnsavedCharacterState(Character &member, const Character &before)
     // The length of the recovery under way, for the solo HUD: the longest seen since the member was last ready.
     member.recoveryTotalSeconds = member.recoverySecondsRemaining > 0.0f
         ? std::max(before.recoveryTotalSeconds, member.recoverySecondsRemaining) : 0.0f;
+    // Combo points are shared by the two games. The remaining runtime state stays local.
+    const double comboPoints = member.rulesetState.runtime.comboPoints;
     member.rulesetState.runtime = before.rulesetState.runtime;
+    member.rulesetState.runtime.comboPoints = comboPoints;
+    // A class bar's hold after its last fight.
+    member.classResourceIdleSeconds = before.classResourceIdleSeconds;
+    member.classResourceSecondGained = before.classResourceSecondGained;
+    member.classResourceSecondLeft = before.classResourceSecondLeft;
 
     // The parts of a solo run's talent state that are not saved.
     member.talentState.rageSecondGained = before.talentState.rageSecondGained;
@@ -3226,6 +3321,11 @@ void keepUnsavedCharacterState(Character &member, const Character &before)
     member.talentState.castCreditSeconds = before.talentState.castCreditSeconds;
     member.talentState.areaManaLeechHits = before.talentState.areaManaLeechHits;
     member.talentState.areaManaLeechSeconds = before.talentState.areaManaLeechSeconds;
+    member.talentState.bond = before.talentState.bond;
+    member.talentState.bondSecondGained = before.talentState.bondSecondGained;
+    member.talentState.frenzySeconds = before.talentState.frenzySeconds;
+    member.talentState.markActorId = before.talentState.markActorId;
+    member.talentState.markSeconds = before.talentState.markSeconds;
 
     // A personal shield's charge and its timers (its capacity is rebuilt with the equipment).
     member.personalShield = before.personalShield;
@@ -3290,6 +3390,12 @@ void Party::assignSnapshotFields(const Snapshot &snapshot)
     m_adventurersInnMembers = snapshot.adventurersInnMembers;
     m_activeMemberIndex = snapshot.activeMemberIndex;
     m_partyBuffs = snapshot.partyBuffs;
+    PartyBuffState &ward = m_partyBuffs[size_t(PartyBuffId::GuardianAngel)];
+    if (ward.active())
+    {
+        // A ward saved under the previous balance can still carry 100% protection.
+        ward.power = guardianAngelGoldPercent(ward.skillMastery);
+    }
     m_characterBuffs = snapshot.characterBuffs;
     m_gold = snapshot.gold;
     m_bankGold = snapshot.bankGold;
@@ -3305,6 +3411,8 @@ void Party::assignSnapshotFields(const Snapshot &snapshot)
     m_monsterTargetSelectionCounter = snapshot.monsterTargetSelectionCounter;
     m_periodicEffectElapsedGameSeconds = snapshot.itemEffectElapsedGameSeconds;
     m_itemWeeklyEffectSequence = snapshot.itemWeeklyEffectSequence;
+    m_summonedPets = snapshot.summonedPets;
+    m_petMode = snapshot.petMode;
     m_lastFallDamageDistance = snapshot.lastFallDamageDistance;
     m_arcomageWinCount = snapshot.arcomageWinCount;
     m_arcomageLossCount = snapshot.arcomageLossCount;
@@ -3351,6 +3459,10 @@ void Party::seed(const PartySeed &seed)
     m_hiredNpcFollowers.clear();
     m_mm9Hirelings.clear();
     m_mm9HirelingsBehind.clear();
+    m_summonedPets.clear();
+    m_petMode = PetMode::Defend;
+    m_petAttackActorId = 0;
+    m_petRecallCooldownSeconds = 0.0f;
     m_activeHirelingIndex.reset();
     m_memberFormationCells.clear();
     m_lastOutdoorMapFileName.clear();
@@ -3794,7 +3906,8 @@ bool Party::applyDamageToMember(
     size_t memberIndex,
     int damage,
     const std::string &status,
-    bool allowUnconscious)
+    bool allowUnconscious,
+    DamageFeel feel)
 {
     // The source the combat controller named for this hit only (setIncomingDamageSource).
     const std::optional<std::pair<StatDamageTakenKind, std::string>> incomingSource = m_incomingDamageSource;
@@ -3820,8 +3933,23 @@ bool Party::applyDamageToMember(
         return false;
     }
 
+    // The class's own share more of every damage, from any source, after resistances and armour (class_weapons.yml
+    // damage_taken_percent: the Barbarian's 15 %; the user, 2026-12-12).
+    if (const float scale = ClassWeapons::damageTakenScale(member); scale != 1.0f)
+    {
+        damage = std::max(1, int(std::lround(float(damage) * scale)));
+    }
+
     // The rules' shields take their share of every hit first (MAW's Mana Shield and lethal-damage saves).
     damage = rules().combat.absorbCharacterDamage(*this, memberIndex, damage);
+
+    if (damage <= 0)
+    {
+        return true;
+    }
+
+    // Spirit Link: its share goes to one of the member's pets.
+    damage -= takeSpiritLinkShare(memberIndex, damage);
 
     if (damage <= 0)
     {
@@ -3834,6 +3962,12 @@ bool Party::applyDamageToMember(
         const bool wasUnconscious = member.conditions.test(static_cast<size_t>(CharacterCondition::Unconscious));
         member.health -= damage;
         pushSelfTextEvent({SelfTextEvent::Kind::Damage, memberIndex, damage});
+
+        if (feel == DamageFeel::Blow)
+        {
+            m_feltDamageTotal += uint64_t(damage);
+        }
+
         const bool preservationActive =
             m_characterBuffs[memberIndex][static_cast<size_t>(CharacterBuffId::Preservation)].active();
         updateMemberIncapacitatedCondition(member, preservationActive, m_gameMinutes);
@@ -3862,6 +3996,12 @@ bool Party::applyDamageToMember(
         {
             queueSpeech(memberIndex, SpeechId::CheatedDeath);
         }
+    }
+
+    // A monster's hit (the combat controller named its source) fills a class bar (ClassResources.h).
+    if (status.empty() && incomingSource)
+    {
+        ClassResources::hitTaken(member, damage);
     }
 
     const bool crossedMajorDamageThreshold =
@@ -4249,8 +4389,14 @@ std::optional<size_t> Party::chooseMonsterAttackTarget(uint32_t attackPreference
             for (size_t memberIndex = 0; memberIndex < m_members.size(); ++memberIndex)
             {
                 const Character &member = m_members[memberIndex];
+                const std::string className =
+                    canonicalClassName(member.className.empty() ? member.role : member.className);
+                const std::string lineClassName = m_pClassSkillTable != nullptr
+                    ? m_pClassSkillTable->promotionLineClassName(className)
+                    : className;
 
-                if (!isValidMonsterAttackTarget(member) || !matchesMonsterAttackPreference(member, preferenceFlag))
+                if (!isValidMonsterAttackTarget(member)
+                    || !matchesMonsterAttackPreference(member, lineClassName, preferenceFlag))
                 {
                     continue;
                 }
@@ -5098,8 +5244,21 @@ void Party::restoreAll()
     restAndHealAll();
 }
 
-void Party::reviveAndRestoreAll()
+int Party::goldLostOnDefeat() const
 {
+    const PartyBuffState *pWard = partyBuff(PartyBuffId::GuardianAngel);
+    if (!pWard)
+    {
+        return m_gold;
+    }
+
+    return m_gold - int(int64_t(m_gold) * pWard->power / 100);
+}
+
+void Party::reviveAndRestoreAll(bool afterDefeat)
+{
+    const PartyBuffState *pWard = afterDefeat ? partyBuff(PartyBuffId::GuardianAngel) : nullptr;
+    const SkillMastery angel = pWard ? pWard->skillMastery : SkillMastery::None;
     for (Character &member : m_members)
     {
         clearTemporaryEventBonuses(member);
@@ -5125,7 +5284,17 @@ void Party::reviveAndRestoreAll()
         member.healthRegenAccumulator = 0.0f;
         member.spellRegenAccumulator = 0.0f;
         member.health = currentMaximumHealth(member);
+        if (angel == SkillMastery::Normal)
+        {
+            member.health = 1;
+        }
+        else if (angel == SkillMastery::Expert)
+        {
+            member.health = std::max(1, member.health / 2);
+        }
         member.spellPoints = currentMaximumSpellPoints(member);
+        // A lost fight's wake (the party down, dead or unconscious) starts the class bars empty, as a death does.
+        emptyClassBarOnDeath(member);
     }
 
     if (!canSelectMemberInGameplay(m_activeMemberIndex))
@@ -5151,11 +5320,18 @@ void Party::restAndHealAll()
     }
 
     rebuildMagicalBonusesFromBuffs();
+    // The Summoner's pets rest with the party.
+    healSummonedPets();
 
     // The hirelings rest with the party: a knocked-out one wakes; the dead stay for a temple or a spell.
     for (size_t combatantIndex = 0; combatantIndex < combatantCount(); ++combatantIndex)
     {
         Character &member = *combatant(combatantIndex);
+        // A class bar (ClassResources.h) is no spell points: a rest does not fill it; its hours have emptied it, as
+        // any time after a fight does (user, 2026-12-11).
+        member.classResource = 0.0f;
+        // The class abilities' effects (runes, Frenzy, Cleave's blows) end with the rest's hours.
+        member.classAbilities = {};
 
         if (member.conditions.test(static_cast<size_t>(CharacterCondition::Dead))
             || member.conditions.test(static_cast<size_t>(CharacterCondition::Petrified))
@@ -5176,8 +5352,11 @@ void Party::restAndHealAll()
         member.conditionStartGameMinutes[static_cast<size_t>(CharacterCondition::Weak)] = 0.0f;
         member.recoverySecondsRemaining = 0.0f;
 
-        member.health = currentMaximumHealth(member);
-        member.spellPoints = currentMaximumSpellPoints(member);
+        // Poison and disease stay through a rest: their lower maxima keep HP and SP above them.
+        member.health = std::max(
+            currentMaximumHealth(member), std::min(member.health, GameMechanics::characterHealthCeiling(member)));
+        member.spellPoints = std::max(currentMaximumSpellPoints(member),
+            std::min(member.spellPoints, GameMechanics::characterSpellPointsCeiling(member)));
 
         if (member.conditions.test(static_cast<size_t>(CharacterCondition::Zombie)))
         {
@@ -5376,7 +5555,7 @@ bool Party::trainLeader(uint32_t maxLevel, uint32_t &newLevel, uint32_t &skillPo
     }
 
     leader.level += 1;
-    skillPointsEarned = 5 + leader.level / 10;
+    skillPointsEarned = rules().experience.trainingPoints(leader);
     leader.skillPoints += skillPointsEarned;
     GameMechanics::refreshCharacterBaseResources(leader, true, m_pClassMultiplierTable);
     newLevel = leader.level;
@@ -5406,7 +5585,7 @@ bool Party::trainActiveMember(uint32_t maxLevel, uint32_t &newLevel, uint32_t &s
     }
 
     pMember->level += 1;
-    skillPointsEarned = 5 + pMember->level / 10;
+    skillPointsEarned = rules().experience.trainingPoints(*pMember);
 
     if (m_statistics.pStatistics != nullptr)
     {
@@ -5509,6 +5688,13 @@ bool Party::increaseActiveMemberSkillLevel(const std::string &skillName)
     points -= cost;
     m_lastStatus = rules().skills.afterSkillRaised(*pMember, canonicalSkill, m_pClassSkillTable);
 
+    // Class skills can unlock a new mastery with this point.
+    if (const std::string granted = ClassAbilities::grantMasteries(*pMember, rules().skills, m_pClassSkillTable);
+        !granted.empty())
+    {
+        m_lastStatus = granted;
+    }
+
     GameMechanics::refreshCharacterBaseResources(*pMember, false, m_pClassMultiplierTable);
     // A ruleset's skill bonuses on the resources (MAW: Enlightenment, Bodybuilding, Endurance) are magical bonuses,
     // rebuilt with the buffs, not part of the base pools.
@@ -5591,14 +5777,19 @@ int Party::withdrawAllBankGold()
     return withdrawBankGold(m_bankGold);
 }
 
+bool Party::recruitmentLocked() const
+{
+    return m_soloRun || (m_members.size() == 1 && rules().experience.oneHeroChallenge(m_members.front()));
+}
+
 bool Party::isFull() const
 {
-    return m_members.size() >= (m_soloRun ? 1 : MaxMembers);
+    return m_members.size() >= MaxMembers || (!m_members.empty() && recruitmentLocked());
 }
 
 bool Party::recruitRosterMember(const RosterEntry &rosterEntry)
 {
-    if (isFull())
+    if (isFull() || hasRosterMember(rosterEntry.id))
     {
         return false;
     }
@@ -5638,6 +5829,8 @@ bool Party::recruitCharacter(const Character &character)
     }
 
     m_members.back().synchronizeInnateAbilitySpells();
+    // A new Barbarian or Jarl (`player add`, a hire): the masteries its skill levels reached (ClassAbilities.h).
+    ClassAbilities::grantMasteries(m_members.back(), rules().skills, m_pClassSkillTable);
 
     GameMechanics::refreshCharacterBaseResources(m_members.back(), true, m_pClassMultiplierTable);
     initializePortraitRuntimeState(m_members.back());
@@ -5649,6 +5842,11 @@ bool Party::recruitCharacter(const Character &character)
 
 bool Party::addAdventurersInnMember(const RosterEntry &rosterEntry, uint32_t portraitPictureId)
 {
+    if (hasRosterMember(rosterEntry.id))
+    {
+        return false;
+    }
+
     Character character = buildCharacterFromRosterEntry(rosterEntry, m_pClassMultiplierTable);
     grantRosterInventoryToCharacter(
         character,
@@ -5656,6 +5854,16 @@ bool Party::addAdventurersInnMember(const RosterEntry &rosterEntry, uint32_t por
         m_pItemTable,
         m_pStandardItemEnchantTable,
         m_pSpecialItemEnchantTable);
+    // The party may already have taken (and used) the quest item from its alternate source.
+    if (m_pItemTable != nullptr)
+    {
+        std::erase_if(character.inventory, [this](const InventoryItem &item)
+        {
+            const ItemDefinition *pDefinition = m_pItemTable->get(item.objectDescriptionId);
+            return pDefinition != nullptr && ItemRules::questItem(*pDefinition)
+                && hasEverOwnedItem(item.objectDescriptionId);
+        });
+    }
     rules().experience.prepareRosterCharacter(character);
     const uint32_t resolvedPortraitPictureId = resolveAdventurersInnPortraitPictureId(
         character,
@@ -5706,6 +5914,54 @@ bool Party::hireAdventurersInnMember(size_t innIndex)
     return true;
 }
 
+bool Party::canTakeAdventurersInnItems() const
+{
+    // A guest's next mirror restores the host's Inn roster, which would give the same item twice.
+    return !m_mirror && !m_members.empty();
+}
+
+bool Party::takeAdventurersInnItem(size_t innIndex, uint8_t gridX, uint8_t gridY)
+{
+    Character *pOwner = adventurersInnCharacter(innIndex);
+    if (!canTakeAdventurersInnItems() || pOwner == nullptr)
+    {
+        return false;
+    }
+
+    auto &items = pOwner->inventory;
+    const auto item = std::find_if(items.begin(), items.end(), [gridX, gridY](const InventoryItem &candidate)
+    {
+        return inventoryItemContainsCell(candidate, gridX, gridY);
+    });
+    if (item == items.end() || !tryGrantInventoryItem(*item))
+    {
+        return false;
+    }
+
+    items.erase(item);
+    return true;
+}
+
+bool Party::takeAdventurersInnItem(size_t innIndex, EquipmentSlot slot)
+{
+    Character *pOwner = adventurersInnCharacter(innIndex);
+    if (!canTakeAdventurersInnItems() || pOwner == nullptr || slot > EquipmentSlot::Ring6)
+    {
+        return false;
+    }
+
+    uint32_t &itemId = ::OpenYAMM::Game::equippedItemId(pOwner->equipment, slot);
+    EquippedItemRuntimeState &state = equippedItemRuntimeState(pOwner->equipmentRuntime, slot);
+    if (itemId == 0 || !tryGrantInventoryItem(makeInventoryItem(m_pItemTable, itemId, state)))
+    {
+        return false;
+    }
+
+    itemId = 0;
+    state = {};
+    return true;
+}
+
 bool Party::dismissMemberToAdventurersInn(size_t memberIndex)
 {
     if (memberIndex == 0 || memberIndex >= m_members.size())
@@ -5726,6 +5982,15 @@ bool Party::dismissMemberToAdventurersInn(size_t memberIndex)
 
     rules().spells.memberLeaving(*this, memberIndex);
     m_members.erase(m_members.begin() + memberIndex);
+
+    // The member's pets leave with it (their bodies go: SummonerPetRuntime); the later members' move up a slot.
+    std::erase_if(m_summonedPets,
+        [memberIndex](const SummonedPet &pet) { return pet.ownerMemberIndex == memberIndex; });
+
+    for (SummonedPet &pet : m_summonedPets)
+    {
+        pet.ownerMemberIndex -= pet.ownerMemberIndex > memberIndex ? 1 : 0;
+    }
 
     if (memberIndex < m_memberFormationCells.size())
     {
@@ -6231,6 +6496,129 @@ const Mm9HirelingTable *Party::mm9HirelingTable() const
     return m_pMm9HirelingTable;
 }
 
+void Party::setSummonerPetTable(const SummonerPetTable *pTable)
+{
+    m_pSummonerPetTable = pTable;
+}
+
+const SummonerPetTable *Party::summonerPetTable() const
+{
+    return m_pSummonerPetTable;
+}
+
+const std::vector<SummonedPet> &Party::summonedPets() const
+{
+    return m_summonedPets;
+}
+
+std::vector<SummonedPet> &Party::summonedPets()
+{
+    return m_summonedPets;
+}
+
+void Party::healSummonedPets()
+{
+    for (SummonedPet &pet : m_summonedPets)
+    {
+        pet.currentHp = pet.maxHp;
+        pet.hpToBody = true;
+    }
+
+    // A rest readies Greater Summoning again (once between rests).
+    for (Character &member : m_members)
+    {
+        member.greaterSummoningSpent = false;
+    }
+}
+
+int Party::takeSpiritLinkShare(size_t memberIndex, int damage)
+{
+    if (memberIndex >= m_members.size() || damage <= 0)
+    {
+        return 0;
+    }
+
+    const Character &member = m_members[memberIndex];
+
+    if (member.spiritLinkSeconds <= 0.0f || member.spiritLinkPercent <= 0)
+    {
+        return 0;
+    }
+
+    SummonedPet *pPet = nullptr;
+
+    for (SummonedPet &pet : m_summonedPets)
+    {
+        const int capacity = pet.currentHp - 1 - pet.pendingDamage + pet.wardHp;
+
+        if (pet.ownerMemberIndex == memberIndex && pet.currentHp > 0
+            && (pPet == nullptr || capacity > pPet->currentHp - 1 - pPet->pendingDamage + pPet->wardHp))
+        {
+            pPet = &pet;
+        }
+    }
+
+    if (pPet == nullptr)
+    {
+        return 0;
+    }
+
+    const int share = SummoningSpell::spiritLinkShare(damage, member.spiritLinkPercent,
+        pPet->currentHp - 1 - pPet->pendingDamage + pPet->wardHp);
+
+    if (share <= 0)
+    {
+        return 0;
+    }
+
+    // A pet with a body takes it there (its ward is the body's); one without takes it on its record.
+    if (pPet->bodyActorId != 0)
+    {
+        pPet->pendingDamage += share;
+    }
+    else
+    {
+        int wardHp = pPet->wardHp;
+        const int rest = SummoningSpell::absorbByWard(wardHp, share);
+        pPet->wardHp = wardHp;
+        pPet->wardToBody = true;
+        pPet->currentHp = std::max(1, pPet->currentHp - rest);
+        pPet->hpToBody = true;
+    }
+
+    return share;
+}
+
+PetMode Party::petMode() const
+{
+    return m_petMode;
+}
+
+void Party::setPetMode(PetMode mode)
+{
+    m_petMode = mode;
+}
+
+uint32_t Party::petAttackActorId() const
+{
+    return m_petAttackActorId;
+}
+
+void Party::setPetAttackActorId(uint32_t actorId)
+{
+    m_petAttackActorId = actorId;
+}
+
+float Party::petRecallCooldownSeconds() const
+{
+    return m_petRecallCooldownSeconds;
+}
+
+void Party::setPetRecallCooldownSeconds(float seconds)
+{
+    m_petRecallCooldownSeconds = seconds;
+}
+
 Mm9HirelingPassives Party::mm9HirelingPassives() const
 {
     if (m_pMm9HirelingTable == nullptr || m_mm9Hirelings.empty())
@@ -6412,6 +6800,16 @@ void Party::setMm9LootInOlderWorlds(bool active)
 bool Party::mm9LootInOlderWorlds() const
 {
     return m_mm9LootInOlderWorlds;
+}
+
+void Party::setOwnGameLoot(bool active)
+{
+    m_ownGameLoot = active;
+}
+
+bool Party::ownGameLoot() const
+{
+    return m_ownGameLoot;
 }
 
 int32_t Party::formationCell(size_t combatantIndex) const
@@ -7316,6 +7714,13 @@ bool Party::tryEquipItemOnMember(
         return false;
     }
 
+    // The class's weapon rules (ClassWeapons.h): no shield or melee weapon for a class without them.
+    if (const std::optional<std::string> refusal = ClassWeapons::equipRefusal(*pMember, *pItemDefinition))
+    {
+        m_lastStatus = *refusal;
+        return false;
+    }
+
     const int requiredLevel = rules().items.levelRequirement(*pItemDefinition, item.rulesetFields);
 
     if (requiredLevel > 0 && pMember->level < uint32_t(requiredLevel))
@@ -7345,6 +7750,26 @@ bool Party::tryEquipItemOnMember(
     {
         m_lastStatus = Engine::tr("cannot equip");
         return false;
+    }
+
+    // A class with one ranged weapon (the Marksman) puts the other in the packs first: a blaster and a bow exclude
+    // each other.
+    if (const std::optional<EquipmentSlot> excluded =
+            ClassWeapons::excludedSlot(*pMember, *pItemDefinition, m_pItemTable);
+        excluded && *excluded != targetSlot && (!displacedSlot || *excluded != *displacedSlot))
+    {
+        const InventoryItem excludedItem = makeInventoryItem(m_pItemTable,
+            ::OpenYAMM::Game::equippedItemId(pMember->equipment, *excluded),
+            equippedItemRuntimeState(pMember->equipmentRuntime, *excluded));
+
+        if (!pMember->addInventoryItem(excludedItem))
+        {
+            m_lastStatus = Engine::trNoop("inventory full");
+            return false;
+        }
+
+        ::OpenYAMM::Game::equippedItemId(pMember->equipment, *excluded) = 0;
+        equippedItemRuntimeState(pMember->equipmentRuntime, *excluded) = {};
     }
 
     const uint32_t displacedItemId =
@@ -8318,8 +8743,10 @@ bool Party::setMemberClassName(size_t memberIndex, const std::string &className,
     }
 
     rules().skills.afterClassChanged(*pMember, m_pClassSkillTable);
+    // A promotion lifts the class ability pages' caps: the masteries their levels already reached come now.
+    const std::string granted = ClassAbilities::grantMasteries(*pMember, rules().skills, m_pClassSkillTable);
     GameMechanics::refreshCharacterBaseResources(*pMember, false, m_pClassMultiplierTable);
-    m_lastStatus = Engine::trNoop("class changed");
+    m_lastStatus = granted.empty() ? Engine::trNoop("class changed") : granted;
     return true;
 }
 
@@ -8328,12 +8755,14 @@ void Party::grantClassChangeMasteries()
     for (Character &member : m_members)
     {
         rules().skills.afterClassChanged(member, m_pClassSkillTable);
+        ClassAbilities::grantMasteries(member, rules().skills, m_pClassSkillTable);
         GameMechanics::refreshCharacterBaseResources(member, false, m_pClassMultiplierTable);
     }
 
     for (AdventurersInnMember &member : m_adventurersInnMembers)
     {
         rules().skills.afterClassChanged(member.character, m_pClassSkillTable);
+        ClassAbilities::grantMasteries(member.character, rules().skills, m_pClassSkillTable);
     }
 }
 
@@ -8457,6 +8886,16 @@ bool Party::applyLichTransformation(size_t memberIndex)
     Character *pMember = member(memberIndex);
 
     if (pMember == nullptr)
+    {
+        return false;
+    }
+
+    // A layer's class line (the Summoner's) follows another line's promotions but never its Lich path: the scripts
+    // that see a Conjurer as a Wizard get a refusal, and MM7's jar gives the honorary reward instead.
+    const ClassMetadataEntry *pClass =
+        m_pClassSkillTable != nullptr ? m_pClassSkillTable->classMetadata(pMember->className) : nullptr;
+
+    if (pClass != nullptr && m_pClassSkillTable->promotionLineKind(pClass->classKind))
     {
         return false;
     }
@@ -8732,6 +9171,22 @@ void Party::advanceTimedStates(float deltaSeconds)
 
     bool buffsChanged = false;
     bool itemsChanged = false;
+
+    // The members' spell cooldowns run in the world's time (SpellCooldowns.h): a rest and a turn-based turn run
+    // them too.
+    for (Character &member : m_members)
+    {
+        advanceSpellCooldowns(member, deltaSeconds / GameSecondsPerCooldownSecond);
+        // The class abilities' runes, Frenzy and its bar (ClassAbilities.h) on the same clock.
+        ClassAbilities::advance(member, deltaSeconds / GameSecondsPerCooldownSecond);
+        member.spiritLinkSeconds =
+            std::max(0.0f, member.spiritLinkSeconds - deltaSeconds / GameSecondsPerCooldownSecond);
+        member.spiritLinkPercent = member.spiritLinkSeconds > 0.0f ? member.spiritLinkPercent : 0;
+    }
+
+    // The Summoning spells' timers on the pets (wards, Empower, a Swarm's and a champion's time) run on the same clock.
+    advanceSummonedPetTimers(m_summonedPets, deltaSeconds / GameSecondsPerCooldownSecond);
+
     constexpr float GameSecondsPerWeek = 7.0f * 24.0f * 60.0f * 60.0f;
     const float previousRegenerationTick =
         std::floor(m_periodicEffectElapsedGameSeconds / OeFiveGameMinuteTickGameSeconds);
@@ -8747,7 +9202,8 @@ void Party::advanceTimedStates(float deltaSeconds)
             Character &member = m_members[memberIndex];
             const int spellPointsPerTick = rules().skills.meditationSpellPointsPerTick(member);
 
-            if (spellPointsPerTick <= 0
+            // Meditation gives a class whose bar replaces spell points nothing (ClassResources.h).
+            if (spellPointsPerTick <= 0 || classResourceOf(member) != nullptr
                 || member.conditions.test(static_cast<size_t>(CharacterCondition::Dead))
                 || member.conditions.test(static_cast<size_t>(CharacterCondition::Petrified))
                 || member.conditions.test(static_cast<size_t>(CharacterCondition::Eradicated)))
@@ -9013,6 +9469,26 @@ void Party::updateRecovery(float deltaSeconds, float progressScale)
     updateImplantTimers(deltaSeconds);
 }
 
+void Party::updateClassResources(float deltaSeconds, bool drain)
+{
+    if (deltaSeconds <= 0.0f)
+    {
+        return;
+    }
+
+    for (Character &member : m_members)
+    {
+        // The per-second limit counts where the blows land, a mirror's own game too; the drain of a mirror's bars runs
+        // on the host (its vitals bring them).
+        ClassResources::advanceGainLimit(member, deltaSeconds);
+
+        if (drain && !m_mirror)
+        {
+            ClassResources::update(member, deltaSeconds);
+        }
+    }
+}
+
 void Party::updateRegeneration(float deltaSeconds)
 {
     if (deltaSeconds <= 0.0f)
@@ -9049,7 +9525,7 @@ void Party::updateRegeneration(float deltaSeconds)
             else if (healthAmount < 0)
             {
                 member.healthRegenAccumulator -= static_cast<float>(healthAmount);
-                applyDamageToMember(memberIndex, -healthAmount, "");
+                applyDamageToMember(memberIndex, -healthAmount, "", false, DamageFeel::Drain);
             }
         }
 
@@ -9142,6 +9618,11 @@ void Party::applyPartyBuff(
     }
 
     PartyBuffState &buff = m_partyBuffs[static_cast<size_t>(buffId)];
+    if (buffId == PartyBuffId::GuardianAngel)
+    {
+        power = guardianAngelGoldPercent(skillMastery);
+        buff.remainingSeconds = 0.0f;
+    }
     buff.remainingSeconds = std::max(buff.remainingSeconds, std::max(0.0f, durationSeconds));
     buff.spellId = spellId;
     buff.skillLevel = skillLevel;
@@ -9226,6 +9707,7 @@ bool Party::clearDispellableBuffs()
              PartyBuffId::Fly,
              PartyBuffId::FleetFoot,
              PartyBuffId::LavaWalk,
+             PartyBuffId::GuardianAngel,
              PartyBuffId::Invisibility,
              PartyBuffId::Stoneskin,
              PartyBuffId::DayOfGods,
@@ -9275,6 +9757,7 @@ bool Party::hasDispellableBuffs() const
              PartyBuffId::Fly,
              PartyBuffId::FleetFoot,
              PartyBuffId::LavaWalk,
+             PartyBuffId::GuardianAngel,
              PartyBuffId::Invisibility,
              PartyBuffId::Stoneskin,
              PartyBuffId::DayOfGods,
@@ -9449,6 +9932,11 @@ bool Party::applyMemberCondition(
     {
         pMember->conditionStartGameMinutes[static_cast<size_t>(condition)] = std::max(0.0f, gameMinutes);
         recordConditionStatistics(memberIndex, condition);
+
+        if (condition == CharacterCondition::Dead || condition == CharacterCondition::Eradicated)
+        {
+            emptyClassBarOnDeath(*pMember);
+        }
         pushSelfTextEvent({SelfTextEvent::Kind::ConditionGained, memberIndex, 0, condition});
 
         switch (condition)
@@ -9553,7 +10041,8 @@ void Party::adjustMemberHealth(size_t memberIndex, int amount)
         return;
     }
 
-    pMember->health = std::min(pMember->health + amount, effectiveMaximumHealth(*pMember));
+    // HP above a condition's lower maximum stays; a gain only fills up to the maximum.
+    pMember->health = std::min(pMember->health + amount, std::max(pMember->health, effectiveMaximumHealth(*pMember)));
 
     if (isHirelingCombatant(memberIndex))
     {
@@ -10665,8 +11154,7 @@ void Party::recordEverOwnedItemsFromCurrentState()
 
 void prefillSoloActionBar(Character &member)
 {
-    std::vector<uint32_t> spells(member.knownSpellIds.begin(), member.knownSpellIds.end());
-    std::sort(spells.begin(), spells.end());
+    const std::vector<uint32_t> spells = member.sortedKnownSpellIds();
     size_t next = 0;
     const auto place = [&member, &next](const ActionBarSlot &slot)
     {
@@ -10687,8 +11175,9 @@ void prefillSoloActionBar(Character &member)
         place({ActionBarSlotKind::Weapon, 0, {}});
     }
 
-    // A member with a bow gets the swap between the melee weapon and the bow on the next key.
-    if (member.equipment.bow != 0
+    // A member with a bow gets the swap between the melee weapon and the bow on the next key. With no melee weapon
+    // the attack on 1 is the bow's shot (it shows the bow): nothing to swap.
+    if (member.equipment.bow != 0 && member.equipment.mainHand != 0
         && std::none_of(member.actionBar.begin(), member.actionBar.end(), [](const ActionBarSlot &slot)
             { return slot.kind == ActionBarSlotKind::Weapon && slot.id == ActionBarWeaponSwapId; }))
     {
@@ -10721,12 +11210,22 @@ void makeSoloRunParty(Party &party)
 
     if (Character *pMember = party.member(0))
     {
+        if (pMember->rulesetState.oneHeroChallenge)
+        {
+            pMember->rulesetState.oneHeroChallenge = false;
+            party.refreshMemberResources(0);
+        }
         prefillSoloActionBar(*pMember);
     }
 
     // Nothing happens for a character that has the skill already (a Troll, or one given it on the creation sheet) or
     // whose class may not learn it under the ruleset.
     party.learnMemberSkill(0, SoloRunStartSkill);
+
+    // Margaret the Docent's Emerald Island tour starts switched off, as her Tour Off topic leaves it: her talks on the
+    // floor triggers around the MM7 start dock turned the world black in a solo run (Discord, 2026-12-11).
+    constexpr uint32_t NoMoreDocentBabbleQBit = 529;
+    party.campaign().setQuestBit(NoMoreDocentBabbleQBit, true);
 }
 
 void giveSoloRunStartScrolls(Party &party)

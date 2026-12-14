@@ -52,6 +52,8 @@ struct ScenarioMovementCommand
     bool jump = false;
     bool flyUp = false;
     bool flyDown = false;
+    // Outdoors: the party starts flying at the start pose's height (a Fly buff must be on), not on the floor under it.
+    bool startFlying = false;
     bool shift = false;
     bool ctrl = false;
     bool actorCollision = true;
@@ -159,6 +161,15 @@ struct ScenarioSpellCastRequest
     // Telekinesis: the map's chest it is aimed at.
     std::optional<size_t> telekinesisChest;
     bool scroll = false;
+    // Leaves the cast's recovery on the member (an Arcane Missiles volley's, Time Stop's) instead of clearing it.
+    bool keepRecovery = false;
+    // Keeps the member's spell cooldowns (SpellCooldowns.h) instead of clearing them before the cast.
+    bool keepCooldown = false;
+    // Casts as the player does (GameplayScreenRuntime::tryCastSpellRequest: the view's aim, the target selection,
+    // the cast's sound and status line) instead of straight through the party's commands. Local player only.
+    bool ui = false;
+    // Cast as a quick spell: a missile spell takes target_point when no monster is given (the crosshair's ground).
+    bool quickCast = false;
 };
 
 struct ScenarioPartyAttackResult
@@ -244,7 +255,10 @@ public:
     // The running MAW game's rules, or nothing (Standard).
     const MawRules *mawRules() const;
     const CombatLog &combatLog() const;
-    bool holdGameplayAction(KeyboardAction action, float seconds, std::string &failure);
+    // Holds a key binding's action for `seconds` with the pointer in the view's middle. With `pointer`, the Classic
+    // controls hold it (no mouse look) with the pointer resting at that point of the 640x480 view.
+    bool holdGameplayAction(KeyboardAction action, float seconds, std::string &failure,
+        const std::optional<std::array<float, 2>> &pointer = std::nullopt);
     // Holds this gamepad state for `seconds`, through the game's own gamepad mapping (GamepadMapper) with the default
     // bindings: buttons held across steps stay held until a step lets go of them.
     bool holdGamepad(const GamepadState &state, float seconds, std::string &failure);
@@ -282,6 +296,8 @@ public:
     static constexpr float DefaultClearHostilesHeight = 384.0f;
     static constexpr float MapClearHostilesRadius = 5000.0f;
     bool killHostilesNear(float radius, std::optional<float> height, size_t &killed, std::string &failure);
+    // How many of those enemies live (killHostilesNear's reach), harming none.
+    bool countHostilesNear(float radius, std::optional<float> height, size_t &count, std::string &failure);
     // A temple's Heal for every member it can treat, each selected in turn as at the temple's counter (house
     // `houseId`, its prices; the active member is kept). `lines` gets one line per member treated or refused.
     bool healAtTemple(uint32_t houseId, size_t &healed, std::vector<std::string> &lines, std::string &failure);
@@ -299,10 +315,11 @@ public:
         std::string &failure);
     // Picks up an item lying in the map as a player does: the nearest of this id within `reach` of the party's eye,
     // the camera turned at it, the use key pressed (the game's pick). `log` says what happened.
-    bool pickUpWorldItem(uint32_t itemId, float reach, std::string &log, std::string &failure);
+    bool pickUpWorldItem(uint32_t itemId, float reach, bool touchButton, std::string &log, std::string &failure);
     // A bank's amount box (house Deposit or Withdraw) is open.
     bool houseBankInputActive();
-    // Types the amount into the bank's box and confirms it, as Enter does (GameplayScreenRuntime::confirmHouseBankInput).
+    // Types the amount into the bank's box and confirms it with Enter, through the bank's own input handling, as a
+    // phone's on-screen keyboard sends them.
     bool answerHouseBankInput(const std::string &text, std::string &failure);
     // The item on the cursor (0: none).
     uint32_t heldCursorItemId();
@@ -315,6 +332,8 @@ public:
     bool setPartyImmortal(bool immortal, std::string &failure);
     // The Gameplay setting Party pouches for the games started from here on (scenarios start with it off).
     void setPouchSettings(bool partyPouches, bool lootPouch);
+    // Smart Click on, with the left mouse button bound to the action (Attack: the Modern scheme, Use: the Classic).
+    void setSmartClickLeftAction(KeyboardAction action);
     bool waterStatus(ScenarioWaterStatus &status, std::string &failure);
     bool actorInspectState(
         size_t actorIndex,
@@ -381,8 +400,10 @@ public:
         std::string &failure);
     ScenarioInteractionResult activateActor(size_t actorIndex, std::string &failure);
     // A party melee hit on a living actor through the normal damage path (it turns on the party, alerts its kin);
-    // shieldTier: what the hit is to an energy shield.
-    bool damageActor(size_t actorIndex, int amount, ShieldAttackTier shieldTier, std::string &failure);
+    // shieldTier: what the hit is to an energy shield. byMonster: a physical blow from no one instead
+    // (IGameplayWorldRuntime::debugDamageActorUnattributed), as on a Summoner's pet the party never hurts.
+    bool damageActor(
+        size_t actorIndex, int amount, ShieldAttackTier shieldTier, std::string &failure, bool byMonster = false);
     bool partyAttack(
         const ScenarioPartyAttackRequest &request, ScenarioPartyAttackResult &result, std::string &failure);
     // Applies colon-separated ruleset option ids to the game in progress, as the pause menu's Rules tab does.
@@ -453,6 +474,8 @@ public:
     bool runConsoleLine(const std::string &line, std::string &output, std::string &failure);
     // A left press and release in the scenario's 640 x 480 gameplay viewport.
     void clickHud(float x, float y);
+    // Clicks the pet order's button (GameplayPetHud: the compartment or the solo row) and runs the order it gives.
+    bool clickPetOrder(size_t order, std::string &failure);
     // The launch directives debug.startup_console_file and debug.exit_pose_path, done as the game does them; output
     // is the console's report, or the exit pose file's text.
     bool runStartupConsoleFile(const std::filesystem::path &path, std::string &output, std::string &failure);
@@ -468,8 +491,12 @@ public:
     // right-click on the portrait does; `used` tells whether the game took it.
     bool useInventoryItem(size_t memberIndex, uint32_t itemId, bool &used, std::string &failure);
     // Wears the first pack item of this id that any member carries (the wearer's own bag first) on the member in the
-    // slot, under the game's wearing rules; a refused item stays where it was.
+    // slot, under the game's wearing rules; a refused item stays where it was. With `paperdoll` as the inventory
+    // screen's drop on the slot does: the equip plan picks the slot and what it displaces, and a refusal is no failure
+    // (`applied` false, `status` the status line's text).
     bool equipCarriedItem(size_t memberIndex, uint32_t itemId, EquipmentSlot slot, std::string &failure);
+    bool equipCarriedItemByPaperdoll(size_t memberIndex, uint32_t itemId, EquipmentSlot slot, bool &applied,
+        std::string &status, std::string &failure);
     // Fits the first pack item of this id any member carries into the member's implant socket (Party::fitImplant, as
     // the implants overlay does); a refused implant stays where it was and `result` says why.
     bool fitCarriedImplant(size_t memberIndex, uint32_t itemId, ImplantSocket socket, Party::ImplantFitResult &result,
@@ -487,6 +514,18 @@ public:
         bool inventoryOpen,
         bool releaseOverPortrait,
         bool &used,
+        std::string &failure);
+    // Issue #97: under the Classic scheme (the cursor free over play), binds `action` to the left button, stands the
+    // party so that the actor is what a click on the member's portrait would pick in the world behind the basebar,
+    // and clicks the portrait through the live input path, twice in a row when `doubleClick`. `dialogOpened` and
+    // `inventoryOpened` tell what the clicks did; the scheme and bindings are restored afterwards.
+    bool leftClickPortraitOverActor(
+        size_t memberIndex,
+        size_t actorIndex,
+        KeyboardAction action,
+        bool doubleClick,
+        bool &dialogOpened,
+        bool &inventoryOpened,
         std::string &failure);
     // Casts the spell through the party's spell system with full mana and no recovery left (the rules' auras, heals
     // and splashes, the world's projectiles); `status` is the cast's outcome.
@@ -529,6 +568,8 @@ public:
     void setGameMinutes(float gameMinutes);
     Party *party();
     const Party *party() const;
+    // A player's party (GameSession::partyOfPlayer): the local one, or a guest's on the host's game.
+    Party *partyOfPlayer(PlayerId player);
     EventRuntimeState *eventRuntimeState();
     const EventRuntimeState *eventRuntimeState() const;
     const IGameplayWorldRuntime *worldRuntime() const;
@@ -536,6 +577,9 @@ public:
     const OutdoorLightingData *outdoorLightingData();
     // The music track the map plays for the party where it stands: its world.yml music area's or the map's own.
     int musicTrack() const;
+    // How often the sound id has started playing in this run (GameAudioSystem::playedSoundCount), plus the world's
+    // sounds of it still queued for the view, which plays them when it draws (a headless run never does).
+    uint32_t playedSoundCount(uint32_t soundId);
     // The status lines shown since the last call (" | " between them), over steps, map moves and walks: the lines the
     // events asked for and not yet shown are shown first, as the game's next frame shows them.
     std::string takeStatusLines();

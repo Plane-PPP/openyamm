@@ -2,11 +2,17 @@
 #include "engine/Localization.h"
 
 #include "game/ui/GameplayFormationBuilder.h"
+#include "game/ui/GameplayMenuRing.h"
+#include "game/ui/GameplayModalOverlays.h"
+#include "game/ui/GameplayPetHud.h"
 #include "game/ui/GameplaySoloBarSelector.h"
 #include "game/ui/GameplayQuickItems.h"
+#include "game/gameplay/GameplayHudInputController.h"
 
 #include "game/gameplay/GameplayHeldItemController.h"
+#include "game/gameplay/GameplayFxService.h"
 #include "game/audio/GameAudioSystem.h"
+#include "game/gameplay/ClassAbilityLooks.h"
 #include "game/gameplay/GameMechanics.h"
 #include "game/gameplay/MeleeContactEffects.h"
 #include "game/items/ItemEnchantRuntime.h"
@@ -21,19 +27,25 @@
 #include "game/gameplay/GameplayWorldItemPolicy.h"
 #include "game/gameplay/NpcFollowerRuntime.h"
 #include "game/gameplay/PlayerCommands.h"
+#include "game/gameplay/SummonerPetLooks.h"
+#include "game/gameplay/SummonerPetRuntime.h"
 #include "game/gameplay/TurnBasedCombatRuntime.h"
 #include "game/debug/GameplayDebugTrace.h"
 #include "game/events/ScriptedEventProgram.h"
 #include "game/items/ItemRuntime.h"
 #include "game/party/SpellIds.h"
+#include "game/rules/ClassAbilities.h"
+#include "game/rules/ClassResources.h"
 #include "game/rules/GameRules.h"
 #include "game/rules/ItemRules.h"
 #include "game/tables/ItemTable.h"
+#include "game/tables/MonsterTable.h"
 #include "game/gameplay/ActorNameText.h"
 
 #include <SDL3/SDL_timer.h>
 
 #include <algorithm>
+#include <array>
 #include <numbers>
 #include <chrono>
 #include <functional>
@@ -45,6 +57,8 @@ namespace OpenYAMM::Game
 namespace
 {
 constexpr float ActorHoverStatusDistance = 8192.0f;
+// The pad's pet buttons act on a hold once held this long (GAMEPAD.md).
+constexpr uint64_t PetPadHoldMilliseconds = 450;
 // A hovered item within reach reads "Get <name>", as the native status bar does (depth 0x200).
 constexpr float WorldItemGetStatusDistance = 512.0f;
 constexpr uint64_t HoverInspectRefreshNanoseconds = 33 * 1000 * 1000;
@@ -62,6 +76,56 @@ constexpr uint32_t FireArrowProjectileObjectId = 550;
 constexpr uint32_t ThrowingDaggerProjectileObjectId = 307;
 constexpr uint32_t ThrowingAxeProjectileObjectId = 309;
 constexpr uint32_t BlasterProjectileObjectId = 555;
+
+// A pet order heard as it is given (devdocs/plans/SUMMONER_IMPLEMENTATION.md phase 6): the interface's tick, Recall's
+// own call, and for Attack the first living pet's own attack cry (its monster's), where it stands. A refused order
+// (no pets, no target, Recall cooling down) makes no sound beyond its status line.
+void acknowledgePetCommand(
+    GameplayScreenRuntime &runtime,
+    const IGameplayWorldRuntime &world,
+    PetCommand command,
+    bool given)
+{
+    GameAudioSystem *pAudio = runtime.audioSystem();
+    const Party *pParty = world.party();
+
+    if (!given || pAudio == nullptr || pParty == nullptr)
+    {
+        return;
+    }
+
+    pAudio->playCommonSound(SoundId::ClickIn, GameAudioSystem::PlaybackGroup::Ui);
+
+    if (command == PetCommand::Recall)
+    {
+        pAudio->playSound(SummonerPetLooks::RecallSoundId, GameAudioSystem::PlaybackGroup::Ui);
+        return;
+    }
+
+    const MonsterTable *pMonsterTable = world.monsterTable();
+
+    if (command != PetCommand::Attack || pMonsterTable == nullptr)
+    {
+        return;
+    }
+
+    std::vector<GameplayPetBodyState> bodies;
+    world.collectPetBodies(bodies);
+
+    for (const SummonedPet &pet : pParty->summonedPets())
+    {
+        const auto body = std::find_if(bodies.begin(), bodies.end(),
+            [&pet](const GameplayPetBodyState &candidate) { return candidate.actorId == pet.bodyActorId; });
+        const MonsterTable::MonsterStatsEntry *pStats = pMonsterTable->findStatsById(pet.monsterId);
+
+        if (body != bodies.end() && !body->dead && pStats != nullptr && pStats->attackSoundId != 0)
+        {
+            pAudio->playSound(pStats->attackSoundId, GameAudioSystem::PlaybackGroup::World,
+                GameAudioSystem::WorldPosition{body->x, body->y, body->z + 64.0f});
+            return;
+        }
+    }
+}
 
 // The pick a Use (and the smart click's choice) acts on: it looks through decorations without an event.
 GameplayWorldPickRequest usePickRequest(const GameplayWorldPickRequest &request)
@@ -180,8 +244,7 @@ void updateWorldItemHoverLabel(
 #if defined(__ANDROID__) || defined(OPENYAMM_IOS)
 bool usesMobileGroundTargetConfirm(uint32_t spellId)
 {
-    return isSpellId(spellId, SpellId::MeteorShower)
-        || isSpellId(spellId, SpellId::Starburst);
+    return GameplaySpellService::usesGroundTargetMarker(spellId);
 }
 #endif
 
@@ -995,21 +1058,19 @@ GameplaySpellActionController::TargetQueries buildSpellActionTargetQueries(
     return targetQueries;
 }
 
-// A solo run with the bow in the arms shoots at any range: the bow swapped in, or an archer's bow with nothing (or only
-// a broken weapon) in the main hand, as the view model's kit shows it.
-// The member's recovery for a melee blow or a bow shot, in real seconds: the profile's, or the rules' own when they
+// The member's attack recovery in real seconds: the profile's, or the rules' own when they
 // decide it (MAW: weapon delay, speed, Haste), in the original's ticks (128 per 2.13 s of real time, as MawCombatRules
 // turns them into seconds).
-float attackRecoverySeconds(GameplayScreenRuntime &runtime, const Party *pParty, const Character &member, bool shot)
+float attackRecoverySeconds(GameplayScreenRuntime &runtime, const Party *pParty, const Character &member,
+    CharacterAttackMode mode)
 {
     const CharacterAttackProfile profile = GameMechanics::buildCharacterAttackProfile(member, runtime.itemTable(),
         runtime.spellTable(), characterAttackTuningFromSettings(runtime.settingsSnapshot()));
-    float seconds = shot ? profile.rangedRecoverySeconds : profile.meleeRecoverySeconds;
+    float seconds = mode == CharacterAttackMode::Melee ? profile.meleeRecoverySeconds : profile.rangedRecoverySeconds;
     if (runtime.itemTable() != nullptr)
     {
-        if (const std::optional<int> ticks = gameRulesFor(pParty).combat.characterAttackRecoveryTicks(member,
-                shot ? CharacterAttackMode::Bow : CharacterAttackMode::Melee, *runtime.itemTable(),
-                runtime.standardItemEnchantTable(), runtime.specialItemEnchantTable()))
+        if (const std::optional<int> ticks = gameRulesFor(pParty).combat.characterAttackRecoveryTicks(member, mode,
+                *runtime.itemTable(), runtime.standardItemEnchantTable(), runtime.specialItemEnchantTable()))
         {
             constexpr float RealtimeSecondsPerTick = 2.133333333333333f / 128.0f;
             seconds = float(*ticks) * RealtimeSecondsPerTick;
@@ -1018,6 +1079,7 @@ float attackRecoverySeconds(GameplayScreenRuntime &runtime, const Party *pParty,
     return seconds;
 }
 
+// A solo run shoots at any range with the bow swapped in or an archer's empty main hand.
 bool soloBowDrawn(GameplayScreenRuntime &runtime, const Character *pMember)
 {
     const bool archer = pMember != nullptr && pMember->equipment.bow != 0 && !pMember->equipmentRuntime.bow.broken
@@ -1077,7 +1139,8 @@ AttackHitWorldTarget attackHitWorldTarget(const GameplayWorldHit &hit)
 // (GameplayActionController::attackOrderSpell): the view model shows that cast from the press, else the swing or shot.
 // The orders decide again at the release.
 std::optional<std::string> soloPressOrderSpell(GameplayScreenRuntime &runtime, GameplaySpellService &spellService,
-    IGameplayWorldRuntime &world, const GameplayWorldHit &attackHit, const GameplayWorldPickRequest &pickRequest)
+    IGameplayWorldRuntime &world, const GameplayWorldHit &attackHit, const GameplayWorldPickRequest &pickRequest,
+    std::optional<size_t> &targetActorIndex)
 {
     Party *pParty = world.party();
     const Character *pMember = pParty != nullptr ? pParty->activeMember() : nullptr;
@@ -1109,7 +1172,7 @@ std::optional<std::string> soloPressOrderSpell(GameplayScreenRuntime &runtime, G
             return talentReady(soloTalentTable(), *pMember, talentId);
         };
     }
-    return GameplayActionController::attackOrderSpell(config);
+    return GameplayActionController::attackOrderSpell(config, targetActorIndex);
 }
 
 // A solo run's talent blow (devdocs/solo_action/TALENTS.md): a set target, a share of the damage, an extra blow without
@@ -1132,6 +1195,9 @@ struct TalentBlow
     float recoveryScale = 1.0f;
     // The monster neither flinches nor is knocked back (Sweeping Blows' extra blows, user 2026-11-16).
     bool noHitReaction = false;
+    // A Whirlwind spin's blow (PartyAttackConfig::whirlwindSpin): a melee blow whatever the recovery or the arms hold,
+    // no action of its own in turn-based combat (the spins are one).
+    bool spin = false;
 };
 
 // A talent a battle order uses (BattleOrderKind::Talent) where the Attack lands: checked as a press is, but it lands at
@@ -1221,7 +1287,8 @@ GameplayActionController::PartyAttackExecutionResult executePartyAttack(
     }
 
     TurnBasedCombatRuntime &turnBasedCombatRuntime = runtime.turnBasedCombatRuntime();
-    if (turnBasedCombatRuntime.active())
+    const bool spin = pTalentBlow != nullptr && pTalentBlow->spin;
+    if (turnBasedCombatRuntime.active() && !spin)
     {
         if (turnBasedCombatRuntime.stage() == TurnBasedCombatStage::Movement)
         {
@@ -1291,6 +1358,8 @@ GameplayActionController::PartyAttackExecutionResult executePartyAttack(
                 })
             : std::nullopt;
 
+    const GameplayProjectileService *pProjectiles = runtime.soloHud() ? pWorldRuntime->projectileServiceView() : nullptr;
+    const uint32_t firstProjectileId = pProjectiles != nullptr ? pProjectiles->nextProjectileId() : 0;
     const GameplayActionController::PartyAttackExecutionResult attackResult =
         runtime.playerCommands().attack(
         LocalPlayer,
@@ -1340,15 +1409,22 @@ GameplayActionController::PartyAttackExecutionResult executePartyAttack(
             .talentFanArrows = pTalentBlow != nullptr ? pTalentBlow->fanArrows : uint8_t(0),
             .talentFanArcRadians = pTalentBlow != nullptr ? pTalentBlow->fanArcRadians : 0.0f,
             .talentNoHitReaction = pTalentBlow != nullptr && pTalentBlow->noHitReaction,
+            .whirlwindSpin = spin,
             .chainCount = chainCount,
             .chainShare = chainShare,
             .chainRadius = chainRadius,
-            .preferBow = bowDrawn,
-            .preferMelee = runtime.soloRun() && !bowDrawn,
+            .preferBow = bowDrawn && !spin,
+            .preferMelee = (runtime.soloRun() && !bowDrawn) || spin,
             .useTalentOrder = pTalentBlow == nullptr && runtime.soloTalents() && !turnBasedCombatRuntime.active()
                 ? useTalentOrder
                 : std::function<bool(const std::string &)>{},
         });
+
+    if (pProjectiles != nullptr && attackResult.actionPerformed
+        && attackResult.attack.mode == CharacterAttackMode::Blaster)
+    {
+        runtime.fxService().noteBlasterShot(*pWorldRuntime, firstProjectileId);
+    }
 
     // A solo run's ordinary weapon attack shortens the cooldowns that say so (Charge's cooldown_per_attack; a hit's
     // cooldown_per_hit is taken where it lands).
@@ -1372,7 +1448,7 @@ GameplayActionController::PartyAttackExecutionResult executePartyAttack(
             : (mode == CharacterAttackMode::None || mode == CharacterAttackMode::Wand
                 ? GameplayScreenRuntime::ViewModelAction::Cast : GameplayScreenRuntime::ViewModelAction::Shot));
     }
-    if (turnBasedCombatRuntime.active() && attackResult.actionPerformed)
+    if (turnBasedCombatRuntime.active() && attackResult.actionPerformed && !spin)
     {
         turnBasedCombatRuntime.applyPlayerAction(
             *pParty,
@@ -1380,7 +1456,7 @@ GameplayActionController::PartyAttackExecutionResult executePartyAttack(
             attackResult.attack.recoverySeconds);
     }
     // A member whose battle orders hold passes the turn, as the Pass key does.
-    else if (turnBasedCombatRuntime.active() && attackResult.held)
+    else if (turnBasedCombatRuntime.active() && attackResult.held && !spin)
     {
         runtime.passTurnBasedTurn();
     }
@@ -1488,6 +1564,79 @@ std::vector<size_t> collectTalentTargets(IGameplayWorldRuntime &world, const Gam
         maxCount);
 }
 
+// Whirlwind (ClassAbilities.h): the spins due for the member spinning, struck by the game whose player spins, as its
+// other blows are (a guest's go to its host the same way). Each strikes every hostile monster within reach all around
+// once, at the share of a whole blow; the arms sweep the view and the swirl shows (its swirls keep the spin's sound
+// looping, WorldFxSystem). A member who can no longer act (dead, unconscious, asleep, paralysed) stops spinning.
+// Turn-based combat strikes every spin left at once as the cast's one action, which then takes the member's melee
+// recovery (GameplaySpellService::castSpell leaves the action to this).
+void strikeWhirlwindSpins(GameplayScreenRuntime &runtime, GameplaySpellService &spellService,
+    const GameplayInteractionController::HoverStateInput &standardHoverInput,
+    const GameplaySpellActionController::TargetQueries &targetQueries, const GameplayWorldPickRequest &pickRequest)
+{
+    IGameplayWorldRuntime *pWorld = runtime.worldRuntime();
+    Party *pParty = pWorld != nullptr ? pWorld->party() : nullptr;
+    Character *pMember = pParty != nullptr ? pParty->activeMember() : nullptr;
+
+    if (pMember == nullptr || pMember->classAbilities.whirlwindSpinsLeft == 0)
+    {
+        return;
+    }
+
+    if (!GameMechanics::canAct(*pMember))
+    {
+        pMember->classAbilities.whirlwindSpinsLeft = 0;
+        pMember->classAbilities.whirlwindSeconds = 0.0f;
+        return;
+    }
+
+    TurnBasedCombatRuntime &turnBased = runtime.turnBasedCombatRuntime();
+    const bool allNow = turnBased.active();
+    const size_t memberIndex = pParty->activeMemberIndex();
+    const GameplayPartyAttackFrameInput attackInput = pWorld->buildPartyAttackFrameInput(pickRequest);
+    const GameplayActionController::AttackActionDecision press = {.shouldAttemptAttack = true, .pressedThisFrame = true};
+    const float share = ClassAbilities::whirlwindShare(*pMember);
+    const float reach = ClassAbilities::whirlwindReach(*pMember);
+    uint32_t spins = 0;
+
+    while (ClassAbilities::takeWhirlwindSpin(*pMember, allNow))
+    {
+        // One damage and crit roll per monster a spin: every one in reach all around (arc 180 each side).
+        for (const size_t actorIndex : collectTalentTargets(*pWorld, attackInput, reach, 180.0f, SIZE_MAX))
+        {
+            const TalentBlow blow = {.actorIndex = actorIndex, .share = share, .noHitReaction = true, .spin = true};
+            executePartyAttack(
+                runtime, spellService, attackInput, standardHoverInput, targetQueries, press, GameplayWorldHit{}, false,
+                &blow);
+        }
+
+        ++spins;
+    }
+
+    if (spins == 0)
+    {
+        return;
+    }
+
+    // The look of a spin: the view's weapons sweep and a swirl shows round the party at the waist (the other players
+    // see it too: a guest's goes through its host); the swirls keep the spin's loop sounding
+    // (WorldFxSystem::noteWhirlwindSpin). Turn-based: the arms turn every spin of the action, faster, and the loop
+    // sounds as long.
+    const float spinRate = allNow ? ClassAbilityLooks::WhirlwindTurnBasedSpinRate : 1.0f;
+    runtime.noteViewModelTalent("whirlwind", allNow ? spins : 1, spinRate);
+    const float soundSeconds =
+        allNow ? float(spins) * ClassAbilities::whirlwindSpinInterval(*pMember) / spinRate : 0.0f;
+    pWorld->spawnSpellAreaVisual(spellIdValue(SpellId::FuryWhirlwind), pWorld->partyX(), pWorld->partyY(),
+        pWorld->partyFootZ(), pWorld->gameplayCameraYawRadians(), 1.0f, soundSeconds);
+    // Turn-based: the spins were the one action; the turn passes with the member's melee recovery.
+    if (allNow)
+    {
+        const float recovery = attackRecoverySeconds(runtime, pParty, *pMember, CharacterAttackMode::Melee);
+        turnBased.storeMemberTurnRecovery(memberIndex, recovery);
+        turnBased.applyPlayerAction(*pParty, memberIndex, recovery);
+    }
+}
+
 // Uses a talent from the action bar or a battle order (pOrder): what the status line says (a refusal or what happened;
 // empty for nothing).
 template <typename PickCurrentHit>
@@ -1515,6 +1664,11 @@ std::string useSoloTalent(GameplayScreenRuntime &runtime, GameplaySpellService &
     const std::string name = Engine::tr(talent.name);
     float &cooldown = pMember->talentState.cooldownSeconds[talent.id];
     GameplayScreenRuntime::ViewModelLink &viewModel = runtime.viewModelLink();
+    // A Whirlwind under way takes no talent (ClassAbilities::spinRefusal).
+    if (std::optional<std::string> spinning = ClassAbilities::spinRefusal(*pMember))
+    {
+        return pOrder != nullptr ? std::string() : *spinning;
+    }
     // atBlow: a talent started earlier lands now, at its clip's blow; it was checked and paid for then.
     if (!atBlow)
     {
@@ -1523,9 +1677,13 @@ std::string useSoloTalent(GameplayScreenRuntime &runtime, GameplaySpellService &
             return Engine::tr("{talent} is ready in {seconds} s",
                 {{"talent", name}, {"seconds", int64_t(std::ceil(cooldown))}});
         }
-        if (talent.rageCost > 0.0f && pMember->talentState.rage < talent.rageCost)
+        if (talent.rageCost > 0.0f && armsRage(*pMember) < talent.rageCost)
         {
-            return Engine::tr("{talent} needs a full rage bar", {{"talent", name}});
+            return fullRageRefusal(*pMember, name);
+        }
+        if (talent.bondCost > 0.0f && pMember->talentState.bond < talent.bondCost)
+        {
+            return Engine::tr("{talent} needs a full bond meter", {{"talent", name}});
         }
         if (!GameMechanics::canTakeGameplayAction(*pMember) || pMember->recoverySecondsRemaining > 0.0f
             || viewModel.swingWaiting)
@@ -1556,11 +1714,15 @@ std::string useSoloTalent(GameplayScreenRuntime &runtime, GameplaySpellService &
             actor ? GameplayWorldHit{} : crosshair, false, &talentBlow);
     };
     const float share = talent.share / 100.0f;
-    // The use is paid for here: the cooldown starts and the talent's rage is spent.
+    // The use is paid for here: the cooldown starts and the talent's rage (or bond) is spent.
     const auto startCooldown = [&]()
     {
         cooldown = talentCooldownSeconds(talent, rank);
-        pMember->talentState.rage = std::max(0.0f, pMember->talentState.rage - talent.rageCost);
+        const float rageSpent = std::min(armsRage(*pMember), talent.rageCost);
+        armsRage(*pMember) -= rageSpent;
+        // The Barbarian's bar is the Arms rage: spending it enrages him as his Fury page's spends do.
+        ClassResources::enrage(*pMember, rageSpent);
+        pMember->talentState.bond = std::max(0.0f, pMember->talentState.bond - talent.bondCost);
     };
     // A battle order's talent shows no clip of its own after the Attack's swing or shot.
     const auto showClip = [&](const char *pClip)
@@ -1579,8 +1741,9 @@ std::string useSoloTalent(GameplayScreenRuntime &runtime, GameplaySpellService &
         viewModel.blowDirection.reset();
         viewModel.swingWaitSeconds = 0.0f;
         // The clip plays fitted to the talent's recovery (the attack's, times `recovery`), as a swing's does.
-        viewModel.swingRecoverySeconds =
-            attackRecoverySeconds(runtime, pParty, *pMember, std::string_view(pClip) == "volley") * recoveryScale;
+        const CharacterAttackMode mode = std::string_view(pClip) == "volley" ? CharacterAttackMode::Bow
+                                                                            : CharacterAttackMode::Melee;
+        viewModel.swingRecoverySeconds = attackRecoverySeconds(runtime, pParty, *pMember, mode) * recoveryScale;
         viewModel.waitIsCast = false;
         viewModel.quickCastWaiting = false;
         viewModel.talentAtBlow = talentIndex;
@@ -1841,6 +2004,39 @@ std::string useSoloTalent(GameplayScreenRuntime &runtime, GameplaySpellService &
         playTalentSound(challenge ? "talent_challenge" : "talent_demoralizing_shout");
         startCooldown();
         showClip(talent.id.c_str());
+        return Engine::tr("{name}: {talent}", {{"name", pMember->name}, {"talent", name}});
+    }
+    if (talent.id == "feeding_frenzy")
+    {
+        // The Command path's bond meter, spent on the pets: Haste on each of the hero's pets for the rank's seconds
+        // (SummonerPetRuntime puts it on their bodies).
+        const size_t memberIndex = pParty->activeMemberIndex();
+        const std::vector<SummonedPet> &pets = pParty->summonedPets();
+        if (std::none_of(pets.begin(), pets.end(), [memberIndex](const SummonedPet &pet)
+                { return pet.ownerMemberIndex == memberIndex && pet.currentHp > 0; }))
+        {
+            return Engine::tr("You have no pet");
+        }
+        pMember->talentState.frenzySeconds = talentDurationSeconds(talent, rank);
+        startCooldown();
+        showClip("feeding_frenzy");
+        // Its own look on each of the hero's living pets, and its sound from the party.
+        for (size_t actorIndex = 0; actorIndex < pWorld->mapActorCount(); ++actorIndex)
+        {
+            GameplayRuntimeActorState actor = {};
+            const bool ownPet = pWorld->actorRuntimeState(actorIndex, actor) && !actor.isDead && !actor.isInvisible
+                && std::any_of(pets.begin(), pets.end(), [&actor, memberIndex](const SummonedPet &pet)
+                    { return pet.bodyActorId == actor.actorId && pet.ownerMemberIndex == memberIndex; });
+            if (ownPet)
+            {
+                pWorld->showActorTalentLook(actorIndex, talent.id);
+            }
+        }
+        if (GameAudioSystem *pAudio = runtime.audioSystem())
+        {
+            pAudio->playSound(SummonerPetLooks::FeedingFrenzySoundId, GameAudioSystem::PlaybackGroup::World,
+                GameAudioSystem::WorldPosition{pWorld->partyX(), pWorld->partyY(), pWorld->partyFootZ() + 96.0f});
+        }
         return Engine::tr("{name}: {talent}", {{"name", pMember->name}, {"talent", name}});
     }
     if (talent.id == "spell_surge")
@@ -2348,16 +2544,19 @@ GameplayInteractionController::updateWorldInteractionFrame(
     const bool inspectModeActive = pWorldRuntime != nullptr && pWorldRuntime->worldInspectModeActive();
     const bool pendingSpellCancelPressed = input.isScancodeHeld(SDL_SCANCODE_ESCAPE);
     // A click on the quick item ring is its own: Attack on the left button must not attack as well.
-    // So is the solo bar selector's (the Ctrl click that opened it, the click that closed it).
-    const bool keyboardUsePressed = input.action(KeyboardAction::Trigger).held
-        && !GameplayQuickItems::takesPointerAction(runtime, KeyboardAction::Trigger)
-        && !GameplaySoloBarSelector::takesPointerAction(runtime, KeyboardAction::Trigger);
-    const bool usePressed = input.action(KeyboardAction::Use).held
-        && !GameplayQuickItems::takesPointerAction(runtime, KeyboardAction::Use)
-        && !GameplaySoloBarSelector::takesPointerAction(runtime, KeyboardAction::Use);
-    const bool attackPressed = input.action(KeyboardAction::Attack).held
-        && !GameplayQuickItems::takesPointerAction(runtime, KeyboardAction::Attack)
-        && !GameplaySoloBarSelector::takesPointerAction(runtime, KeyboardAction::Attack);
+    // So is the solo bar selector's (the Ctrl click that opened it, the click that closed it), and a portrait's
+    // (the Classic scheme's Use on the left button would talk to the NPC behind the basebar, issue #97).
+    const auto pointerTakesAction = [&runtime](KeyboardAction action)
+    {
+        return GameplayQuickItems::takesPointerAction(runtime, action)
+            || GameplaySoloBarSelector::takesPointerAction(runtime, action)
+            || GameplayHudInputController::portraitTakesPointerAction(runtime, action);
+    };
+    const bool keyboardUsePressed =
+        input.action(KeyboardAction::Trigger).held && !pointerTakesAction(KeyboardAction::Trigger);
+    const bool usePressed = input.action(KeyboardAction::Use).held && !pointerTakesAction(KeyboardAction::Use);
+    const bool attackPressed =
+        input.action(KeyboardAction::Attack).held && !pointerTakesAction(KeyboardAction::Attack);
     const bool leftMousePressed = input.leftMouseButton.held && !GameplayQuickItems::takesPointer(runtime)
         && !GameplaySoloBarSelector::takesPointer(runtime);
     const bool rightMousePressed = input.rightMouseButton.held;
@@ -2608,11 +2807,14 @@ GameplayInteractionController::updateWorldInteractionFrame(
         && worldReady
         && pWorldRuntime != nullptr)
     {
+        // Trigger acts on what lies before the party, as in the originals, never around the mouse pointer: under the
+        // Classic controls or the Free Cursor the pointer rests anywhere, and Space at a dungeon's exit door did
+        // nothing while it lay away from the door (issue 147). The view's middle is the crosshair under mouse look.
         const GameplayWorldPickRequest keyboardUsePickRequest =
             pWorldRuntime->buildWorldPickRequest(
                 GameplayWorldPickRequestInput{
-                    .screenX = pointerPolicy.inspectScreenX,
-                    .screenY = pointerPolicy.inspectScreenY,
+                    .screenX = screenWidth * 0.5f,
+                    .screenY = screenHeight * 0.5f,
                     .screenWidth = input.screenWidth,
                     .screenHeight = input.screenHeight,
                     .includeRay = true,
@@ -2659,8 +2861,7 @@ GameplayInteractionController::updateWorldInteractionFrame(
         runtime.clearContextActionState();
 #endif
         // Use puts the held item (such as one taken from a loot bag) into the packs instead of dropping it.
-        if (input.action(KeyboardAction::Use).pressed
-            && !GameplayQuickItems::takesPointerAction(runtime, KeyboardAction::Use))
+        if (input.action(KeyboardAction::Use).pressed && !pointerTakesAction(KeyboardAction::Use))
         {
             runtime.tryStowHeldInventoryItemInParty();
             worldInteractionInputState.heldInventoryDropLatch = false;
@@ -2766,6 +2967,8 @@ GameplayInteractionController::updateWorldInteractionFrame(
         result.hover = updateHoverState(standardHoverInput, pWorldRuntime);
     }
 
+    strikeWhirlwindSpins(runtime, spellService, standardHoverInput, targetQueries, currentInteractionPickRequest);
+
     if (runtime.settingsSnapshot().contextActionPopup && pWorldRuntime != nullptr && input.refreshWorldHover)
     {
         GameplayWorldHit contextActionHit = {};
@@ -2852,7 +3055,8 @@ GameplayInteractionController::updateWorldInteractionFrame(
     bool attackPressedNow = pointerPolicy.attackPressed;
     // The smart left click: the left button's Attack (Modern) or Use (Classic) uses what is under the cursor or
     // crosshair when Use could act on it, and attacks otherwise. The choice is made on the press and kept while the
-    // button is held, so a held attack keeps striking; the other action keeps its own key.
+    // button is held, so a held attack keeps striking; the other action keeps its own key. A gamepad's own button
+    // for the action is not the left button and keeps its meaning (issue 124).
 #if defined(__ANDROID__) || defined(OPENYAMM_IOS)
     const bool smartClickEnabled = false;
 #else
@@ -2890,8 +3094,11 @@ GameplayInteractionController::updateWorldInteractionFrame(
 
         const bool smartUse = smartClick == SmartClick::Use;
         const bool smartAttack = smartClick == SmartClick::Attack;
-        activationPressed = leftUses ? smartUse : activationPressed || smartUse;
-        attackPressedNow = leftAttacks ? smartAttack : attackPressedNow || smartAttack;
+        const bool padUse = activationPressed && input.gamepadActions[keyboardActionIndex(KeyboardAction::Use)].held;
+        const bool padAttack =
+            attackPressedNow && input.gamepadActions[keyboardActionIndex(KeyboardAction::Attack)].held;
+        activationPressed = leftUses ? smartUse || padUse : activationPressed || smartUse;
+        attackPressedNow = leftAttacks ? smartAttack || padAttack : attackPressedNow || smartAttack;
     }
 
     const bool worldAttackPressed =
@@ -3061,6 +3268,7 @@ GameplayInteractionController::updateWorldInteractionFrame(
     };
 
     // The spell the battle orders cast on this press, if any (soloPressOrderSpell).
+    std::optional<size_t> orderTarget;
     const auto pressOrderSpell = [&]() -> std::optional<std::string>
     {
         if (pWorldRuntime == nullptr)
@@ -3069,7 +3277,8 @@ GameplayInteractionController::updateWorldInteractionFrame(
         }
         pickCurrentHit();
         return soloPressOrderSpell(runtime, spellService, *pWorldRuntime,
-            pWorldRuntime->pickPartyAttackTarget(currentInteractionPickRequest), currentInteractionPickRequest);
+            pWorldRuntime->pickPartyAttackTarget(currentInteractionPickRequest), currentInteractionPickRequest,
+            orderTarget);
     };
 
     // A solo dragon whose target is out of claw reach breathes at once, as a party dragon does: no swing and no
@@ -3095,9 +3304,20 @@ GameplayInteractionController::updateWorldInteractionFrame(
     // The prototype view model's swing: a melee attack starts it and lands at its blow, against what is in reach
     // then (GameplayScreenRuntime::ViewModelLink). A swing under way takes further presses.
     GameplayScreenRuntime::ViewModelLink &viewModel = runtime.viewModelLink();
+    const Character *pSpinner =
+        pWorldRuntime != nullptr && pWorldRuntime->party() != nullptr ? pWorldRuntime->party()->activeMember() : nullptr;
     if (attackActionDecision.shouldAttemptAttack)
     {
-        if (viewModel.swingWaiting)
+        if (pSpinner != nullptr && ClassAbilities::whirlwindSpinning(*pSpinner))
+        {
+            // A Whirlwind under way is the attack: the press waits (a fresh one says so).
+            result.attackAttempted = true;
+            if (attackActionDecision.pressedThisFrame)
+            {
+                runtime.setStatusBarEvent(ClassAbilities::spinRefusal(*pSpinner).value_or(std::string()));
+            }
+        }
+        else if (viewModel.swingWaiting)
         {
             result.attackAttempted = true;
         }
@@ -3132,7 +3352,8 @@ GameplayInteractionController::updateWorldInteractionFrame(
             {
                 const std::optional<std::string> spellName = pressOrderSpell();
                 viewModel.waitIsCast = spellName
-                    && GameplaySpellActionController::prepareViewModelCast(runtime, *pAttacker, *spellName);
+                    && GameplaySpellActionController::prepareViewModelCast(
+                        runtime, *pAttacker, *spellName, orderTarget);
             }
             if (pAttacker != nullptr && runtime.itemTable() != nullptr)
             {
@@ -3147,13 +3368,17 @@ GameplayInteractionController::updateWorldInteractionFrame(
                                                                          : weaponElements.front());
             }
             ++viewModel.swingSerial;
-            // The swing (or the drawn bow's shot) fits the member's recovery for it; a swing's whoosh plays now
-            // rather than at the blow, while the bow sounds as the arrow leaves.
+            // Only a swing sounds at the press. Shots sound when the projectile leaves.
             if (const Character *pMember = viewModel.waitIsCast ? nullptr : pAttacker)
             {
-                const bool shot = soloBowDrawn(runtime, pMember);
-                viewModel.swingRecoverySeconds = attackRecoverySeconds(runtime, pSwingParty, *pMember, shot);
-                if (!shot)
+                const ItemTable *pItems = runtime.itemTable();
+                const ItemDefinition *pMain = pItems != nullptr && !pMember->equipmentRuntime.mainHand.broken
+                    ? pItems->get(pMember->equipment.mainHand) : nullptr;
+                const CharacterAttackMode mode = soloBowDrawn(runtime, pMember) ? CharacterAttackMode::Bow
+                    : pMain != nullptr && pMain->skillGroup == "Blaster" ? CharacterAttackMode::Blaster
+                                                                         : CharacterAttackMode::Melee;
+                viewModel.swingRecoverySeconds = attackRecoverySeconds(runtime, pSwingParty, *pMember, mode);
+                if (mode == CharacterAttackMode::Melee)
                 {
                     GameplayActionController::playMeleeSwingSound(
                         runtime, *pMember, runtime.itemTable(), pWorldRuntime->partyX(), pWorldRuntime->partyY(),
@@ -3189,6 +3414,7 @@ GameplayInteractionController::updateWorldInteractionFrame(
             const float spent = viewModel.swingWaitSeconds;
             viewModel.swingWaitSeconds = 0.0f;
             runPartyAttack({.shouldAttemptAttack = true, .pressedThisFrame = true}, true);
+            viewModel.fingerTarget.reset();
             Party *pCastParty = pWorldRuntime != nullptr ? pWorldRuntime->party() : nullptr;
             Character *pCaster =
                 pCastParty != nullptr ? pCastParty->member(pCastParty->activeMemberIndex()) : nullptr;
@@ -3256,8 +3482,148 @@ GameplayInteractionController::updateWorldInteractionFrame(
         }
     }
 
-    // The quick item ring or popup hides the world's hover text: its plate would lie over the ring's lowest slot.
-    if (GameplayQuickItems::needsCursor(runtime) || GameplayFormationBuilder::isOpen(runtime))
+    // The party's pet commands: pet_attack sends every pet at the monster under the cursor (the crosshair's), else at
+    // the nearest one a quick spell would take; pet_defend toggles Defend and Aggressive (resolvePetCommand).
+    const std::array<std::pair<KeyboardAction, PetCommand>, 6> petKeys = {{
+        {KeyboardAction::PetAttack, PetCommand::Attack},
+        {KeyboardAction::PetDefend, PetCommand::Defend},
+        {KeyboardAction::PetStay, PetCommand::Stay},
+        {KeyboardAction::PetFollow, PetCommand::Follow},
+        {KeyboardAction::PetRecall, PetCommand::Recall},
+        {KeyboardAction::PetAggressive, PetCommand::Aggressive},
+    }};
+
+    // The pad's pet buttons (Back with the D-pad's right and left): a tap is Attack or the next mode (Defend or
+    // Aggressive, Stay, Follow), a hold Recall or the orders' ring.
+    std::optional<PetCommand> padCommand;
+
+    if (pWorldRuntime != nullptr && pWorldRuntime->party() != nullptr)
+    {
+        GameplayPetHudState &pad = runtime.interactionState().petHud;
+        const uint64_t now = SDL_GetTicks();
+
+        // The Command path's bond meter filling up is heard once (Feeding Frenzy is ready).
+        const Character *pActive = pWorldRuntime->party()->activeMember();
+        const SoloTalentTable &talents = soloTalentTable();
+        const bool bondFull = pActive != nullptr && hasBondMeter(talents, *pActive) && talents.bond().maximum > 0.0f
+            && pActive->talentState.bond >= talents.bond().maximum;
+
+        if (bondFull && !pad.bondFull)
+        {
+            if (GameAudioSystem *pAudio = runtime.audioSystem())
+            {
+                pAudio->playSound(SummonerPetLooks::BondFullSoundId, GameAudioSystem::PlaybackGroup::Ui);
+            }
+        }
+
+        pad.bondFull = bondFull;
+        const GameplayButtonInputState &order = input.action(KeyboardAction::PetPadOrder);
+        const GameplayButtonInputState &mode = input.action(KeyboardAction::PetPadMode);
+
+        if (order.pressed)
+        {
+            pad.padOrderPressTicks = now;
+            pad.padOrderHoldDone = false;
+        }
+        else if (order.held && !pad.padOrderHoldDone && now - pad.padOrderPressTicks >= PetPadHoldMilliseconds)
+        {
+            pad.padOrderHoldDone = true;
+            padCommand = PetCommand::Recall;
+        }
+        else if (order.released && !pad.padOrderHoldDone)
+        {
+            pad.padOrderHoldDone = true;
+            padCommand = PetCommand::Attack;
+        }
+
+        if (mode.pressed)
+        {
+            pad.padModePressTicks = now;
+            pad.padModeHoldDone = false;
+        }
+        else if (mode.held && !pad.padModeHoldDone && now - pad.padModePressTicks >= PetPadHoldMilliseconds)
+        {
+            pad.padModeHoldDone = true;
+
+            if (!pWorldRuntime->party()->summonedPets().empty())
+            {
+                GameplayMenuRing::openPetOrders(runtime);
+            }
+        }
+        else if (mode.released && !pad.padModeHoldDone)
+        {
+            pad.padModeHoldDone = true;
+            const PetMode current = pWorldRuntime->party()->petMode();
+            padCommand = current == PetMode::Defend || current == PetMode::Aggressive ? PetCommand::Stay
+                : current == PetMode::Stay ? PetCommand::Follow : PetCommand::Defend;
+        }
+    }
+
+    for (const auto &[action, pressedCommand] : petKeys)
+    {
+        if ((!input.action(action).pressed && padCommand != pressedCommand) || pWorldRuntime == nullptr
+            || pWorldRuntime->party() == nullptr)
+        {
+            continue;
+        }
+
+        // Defend toggles the stance; the command applied here is the one a guest's game sends to its host.
+        const PetCommand command = resolvePetCommand(pressedCommand, pWorldRuntime->party()->petMode());
+
+        std::optional<PetAttackTarget> target;
+
+        if (command == PetCommand::Attack)
+        {
+            pickCurrentHit();
+            const GameplayWorldHit hit = pWorldRuntime->pickPartyAttackTarget(currentInteractionPickRequest);
+            // The crosshair's living actor, unless it is a pet in front of the party; a peaceful one is refused (pets
+            // never start a fight with townsfolk). Without one, the nearest hostile a quick spell would take.
+            const auto livingActor = [pWorldRuntime](size_t actorIndex, GameplayRuntimeActorState &actor)
+            {
+                return pWorldRuntime->actorRuntimeState(actorIndex, actor) && !actor.isDead
+                    && actor.petKind == SummonedPetKind::None;
+            };
+            GameplayRuntimeActorState actor = {};
+            bool found =
+                hit.kind == GameplayWorldHitKind::Actor && hit.actor && livingActor(hit.actor->actorIndex, actor);
+
+            if (!found)
+            {
+                const std::vector<size_t> visible = pWorldRuntime->spellActionVisibleHostileActorIndices();
+                found = !visible.empty() && livingActor(visible.front(), actor) && actor.hostileToParty;
+            }
+
+            if (found)
+            {
+                target = PetAttackTarget{actor.actorId,
+                    std::hypot(actor.preciseX - pWorldRuntime->partyX(), actor.preciseY - pWorldRuntime->partyY()),
+                    petsReachActor(*pWorldRuntime, *pWorldRuntime->party(), actor.actorId), actor.hostileToParty};
+            }
+        }
+
+        // A guest's game shows the change at once; the host, which runs the pets, does it too (never at a peaceful
+        // actor: the host hears no target then).
+        Party &party = *pWorldRuntime->party();
+        const bool hadPets = !party.summonedPets().empty();
+        const bool recallReady = party.petRecallCooldownSeconds() <= 0.0f;
+        const std::string status = applyPetCommand(party, command, target, pWorldRuntime->isIndoorMap());
+        pWorldRuntime->replicaPetOrder(uint8_t(command), target && target->hostile ? target->actorId : 0,
+            target ? target->distanceToParty : 0.0f);
+
+        if (!status.empty())
+        {
+            runtime.setStatusBarEvent(status);
+        }
+
+        const bool given = hadPets
+            && (command == PetCommand::Attack ? target && party.petAttackActorId() == target->actorId
+                : command == PetCommand::Recall ? recallReady : true);
+        acknowledgePetCommand(runtime, *pWorldRuntime, command, given);
+    }
+
+    // The quick item ring or popup hides the world's hover text (its plate would lie over the ring's lowest slot), as
+    // does a window over play.
+    if (GameplayQuickItems::needsCursor(runtime) || GameplayModalOverlays::anyOpen(runtime))
     {
         runtime.clearWorldStatusBarHoverText();
         runtime.setWorldItemHoverLabel({}, 0, 0, 0);
@@ -3270,6 +3636,16 @@ GameplayInteractionController::updateWorldInteractionFrame(
              !barHint.empty())
     {
         runtime.setStatusBarHoverText(barHint);
+        runtime.setWorldItemHoverLabel({}, 0, 0, 0);
+    }
+    // The pet HUD under the free pointer: an order's name, what it does and its key; a pet's name, HP and the mode.
+    else if (const std::string petHint = !mouseLookActive || cursorModeActive
+                 ? GameplayPetHud::hoverText(runtime, input.screenWidth, input.screenHeight, input.pointerX,
+                       input.pointerY)
+                 : std::string();
+             !petHint.empty())
+    {
+        runtime.setStatusBarHoverText(petHint);
         runtime.setWorldItemHoverLabel({}, 0, 0, 0);
     }
     else

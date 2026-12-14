@@ -316,8 +316,13 @@ TEST_CASE("EffectDefinitionLoader composes authored showcase with MM9 for all le
         // six ground item sparkles, three beams, four destructibles breaking), the 124 generated projectile flight, settled, impact and aura
         // effects (with Hesper's Blaster Cannon plasma orb and blast, lane CV), the 73 melee effects (nine blows,
         // three misses, 18 element accents, eleven material contacts in three strengths, ten dragon claw rakes), the
-        // MM8 wisp stars and the MM9 library.
-        REQUIRE_EQ(definitions->size(), 262);
+        // MM8 wisp stars, the 24 Arcane school effects (level_generation/ui/arcane_school_20261207, with the cage held
+        // on each monster), the 18 Summoner effects (level_generation/ui/summoner_presentation_20261211: eight pet
+        // appearances and fades, six auras on the pets, four area looks), the ten advanced class effects
+        // (level_generation/ui/advanced_classes_effects_20261211: four casts, Thunderclap's cone, Thunder Rune's jump
+        // and its strike, Thunder Bolt's trail and its strike, the knockback's dust), the Barbarian's solo page two
+        // (Terrify's ring, a Whirlwind spin) and the MM9 library.
+        REQUIRE_EQ(definitions->size(), 316);
         Game::EffectLibrary library;
         REQUIRE(library.replace(*definitions, error));
         REQUIRE(library.find("openyamm:fx/projectile/plasma_orb") != nullptr);
@@ -599,14 +604,61 @@ TEST_CASE("Projectile effect bindings name existing effects and resolve monster 
     CHECK_EQ(auras.find(Game::SpellAuraKind::PartyBuff, 17), "openyamm:fx/aura/party_ward");
     CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureBuff, 17), "openyamm:fx/aura/shield");
     CHECK_EQ(auras.find(Game::SpellAuraKind::Heal, 68), "openyamm:fx/aura/heal");
+    // The holds the world shows while they last (setActorHoldFx); no default.
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureHold, 141), "openyamm:fx/aura/arcane_cage_hold");
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureHold, 139), "openyamm:fx/aura/arcane_rooted");
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureHold, 136), "openyamm:fx/aura/arcane_mark_hold");
+    CHECK_EQ(auras.findOwn(Game::SpellAuraKind::CreatureDebuff, 136), "openyamm:fx/aura/arcane_mark");
+    CHECK(auras.findOwn(Game::SpellAuraKind::CreatureDebuff, 141).empty());
+    CHECK(auras.find(Game::SpellAuraKind::CreatureHold, 34).empty());
+    // The Summoner: a pet appearing and fading by its summon spell (no default), the ward held on a pet, and
+    // Feeding Frenzy's look by its talent id.
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureSummon, 144), "openyamm:fx/aura/summon_beast");
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureDismiss, 147), "openyamm:fx/aura/dismiss_fiend");
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureSummon, 154), "openyamm:fx/aura/summon_champion");
+    CHECK(auras.find(Game::SpellAuraKind::CreatureSummon, 34).empty());
+    CHECK_EQ(auras.find(Game::SpellAuraKind::CreatureHold, 145), "openyamm:fx/aura/summoning_ward_hold");
+    CHECK_EQ(auras.findTalent(Game::SpellAuraKind::CreatureBuff, "feeding_frenzy"),
+        "openyamm:fx/aura/summoning_frenzy");
+    CHECK(auras.findTalent(Game::SpellAuraKind::CreatureBuff, "spell_surge").empty());
+    // The class abilities (phase 6b): each cast its own look in front of the party, Second Wind a heal; Thunderclap's
+    // is its cone and Thunder Rune's leap a flight to the next monster.
+    CHECK_EQ(auras.findOwn(Game::SpellAuraKind::PartyBuff, 155), "openyamm:fx/aura/fury_cleave");
+    CHECK_EQ(auras.findOwn(Game::SpellAuraKind::Heal, 156), "openyamm:fx/aura/fury_second_wind");
+    CHECK_EQ(auras.findOwn(Game::SpellAuraKind::PartyBuff, 157), "openyamm:fx/aura/fury_frenzy");
+    CHECK_EQ(auras.findOwn(Game::SpellAuraKind::PartyBuff, 158), "openyamm:fx/aura/runes_thunder_rune");
+    CHECK(auras.findOwn(Game::SpellAuraKind::PartyBuff, 159).empty());
+    CHECK(auras.findOwn(Game::SpellAuraKind::PartyBuff, 160).empty());
+    CHECK_EQ(Game::FxRecipes::classifyProjectileRecipe(158, "", "", 0), ProjectileRecipe::RunesThunderRune);
+    CHECK_EQ(Game::FxRecipes::classifyProjectileRecipe(159, "", "", 0), ProjectileRecipe::RunesThunderBolt);
+    CHECK_EQ(Game::FxRecipes::classifyProjectileRecipe(160, "", "", 0), ProjectileRecipe::RunesThunderclap);
+    const Game::ProjectileEffectBinding *pThunderBolt = bindings.find(ProjectileRecipe::RunesThunderBolt, "");
+    REQUIRE(pThunderBolt != nullptr);
+    CHECK_EQ(pThunderBolt->flight, "openyamm:fx/projectile/runes_thunder_bolt");
+    CHECK_EQ(pThunderBolt->impact, "openyamm:fx/impact/runes_thunder_bolt");
+    REQUIRE(bindings.find(ProjectileRecipe::RunesThunderclap, "") != nullptr);
+    CHECK_EQ(bindings.find(ProjectileRecipe::RunesThunderclap, "")->impact, "openyamm:fx/impact/runes_thunderclap");
+    const Game::ProjectileEffectBinding *pThunderJump = bindings.find(ProjectileRecipe::RunesThunderRune, "");
+    REQUIRE(pThunderJump != nullptr);
+    CHECK_EQ(pThunderJump->flight, "openyamm:fx/projectile/runes_thunder_jump");
+    CHECK(pThunderJump->impactFollowsTarget);
+    CHECK(library.find("openyamm:fx/impact/jarl_knockback") != nullptr);
     std::set<std::string> boundAuras;
     for (const std::string &id : auras.effectIds())
     {
         boundAuras.insert(id);
     }
+    // Effects that hold until the game stops them: the holds on a monster (setActorHoldFx: Arcane Cage's bars, the
+    // rune's root, the Arcane Mark's sigil; checked by kind above), a Time Stop's frozen monsters and the ring round
+    // the party, the area version of Arcane Cage's bars (no aura kind plays these).
+    const std::set<std::string> heldEffects = {"openyamm:fx/aura/arcane_cage_hold", "openyamm:fx/aura/arcane_rooted",
+        "openyamm:fx/aura/arcane_mark_hold", "openyamm:fx/aura/arcane_time_frozen",
+        "openyamm:fx/aura/summoning_ward_hold",
+        "openyamm:fx/impact/arcane_time_stop_hold",
+        "openyamm:fx/impact/arcane_cage"};
     for (const auto &definition : *definitions)
     {
-        if (definition->id.starts_with("openyamm:fx/aura/"))
+        if (definition->id.starts_with("openyamm:fx/aura/") && !heldEffects.contains(definition->id))
         {
             INFO(definition->id);
             CHECK(boundAuras.contains(definition->id));
@@ -622,6 +674,8 @@ TEST_CASE("Projectile effect bindings name existing effects and resolve monster 
     CHECK_FALSE(parseAuras("defaults: {cure: openyamm:fx/aura/heal}\n"));
     CHECK_FALSE(parseAuras("spells: {34: {creature_debuff: openyamm:fx/aura/missing}}\n"));
     CHECK_FALSE(parseAuras("spells: {0: {heal: openyamm:fx/aura/heal}}\n"));
+    CHECK(parseAuras("talents: {feeding_frenzy: {creature_buff: openyamm:fx/aura/summoning_frenzy}}\n"));
+    CHECK_FALSE(parseAuras("talents: {feeding_frenzy: {creature_buff: openyamm:fx/aura/missing}}\n"));
     CHECK_FALSE(parseAuras("extra: 1\n"));
     const Game::ProjectileEffectBinding *pFireSpike = bindings.find(ProjectileRecipe::FireSpike, "");
     REQUIRE(pFireSpike != nullptr);
@@ -710,9 +764,11 @@ TEST_CASE("Projectile effect bindings name existing effects and resolve monster 
             impacts.insert(definition->id);
         }
     }
-    // Hesper's Blaster Cannon (lane CV) adds one of each, bound by object name.
-    CHECK_EQ(flights.size(), 51);
-    CHECK_EQ(impacts.size(), 73);
+    // Hesper's Blaster Cannon (lane CV) adds one of each, bound by object name; the Arcane school five flights,
+    // eleven impacts and eight auras; the Summoner four impacts and fourteen auras; the advanced classes two flights,
+    // four impacts and four auras; the Barbarian's solo page two impacts.
+    CHECK_EQ(flights.size(), 58);
+    CHECK_EQ(impacts.size(), 120);
     CHECK(flights.contains("openyamm:fx/projectile/plasma_orb"));
     CHECK(impacts.contains("openyamm:fx/impact/plasma_blast"));
     for (const std::string &id : impacts)
@@ -728,11 +784,21 @@ TEST_CASE("Projectile effect bindings name existing effects and resolve monster 
             drew = drew || !effects.fixedSprites().empty() || !effects.particles().empty();
         }
         CHECK(drew);
+        // A held effect ends at once when the world stops it (its long-lived pieces would linger through a drain).
+        if (heldEffects.contains(id))
+        {
+            effects.stop(handle, Game::EffectStopMode::Immediate);
+        }
         CHECK_FALSE(effects.contains(handle));
         CHECK(effects.particles().empty());
     }
     // Each flight effect draws a trail (a ribbon or shed particles) while it moves, then drains completely once
-    // stopped.
+    // stopped. A settled effect (a mine, a rune) ends at once when its projectile goes off
+    // (WorldFxSystem::syncProjectileFlightEffects).
+    const Game::ProjectileEffectBinding *pRune = bindings.find(ProjectileRecipe::ArcaneWardingRune, "");
+    REQUIRE(pRune != nullptr);
+    CHECK_EQ(pRune->settled, "openyamm:fx/projectile/arcane_rune_armed");
+    const std::set<std::string> settledEffects = {pFireSpike->settled, pRune->settled};
     for (const std::string &id : flights)
     {
         Game::EffectSystem effects(&library);
@@ -746,7 +812,8 @@ TEST_CASE("Projectile effect bindings name existing effects and resolve monster 
         INFO(id);
         CHECK((!effects.ribbons().empty() || effects.particles().size() >= 5));
         CHECK((!effects.fixedSprites().empty() || !effects.ribbons().empty()));
-        effects.stop(handle, Game::EffectStopMode::Drain);
+        effects.stop(handle,
+            settledEffects.contains(id) ? Game::EffectStopMode::Immediate : Game::EffectStopMode::Drain);
         for (int tick = 0; tick < 120; ++tick)
         {
             effects.update(1.0f / 60.0f);
@@ -755,6 +822,51 @@ TEST_CASE("Projectile effect bindings name existing effects and resolve monster 
         CHECK(effects.ribbons().empty());
         CHECK(effects.particles().empty());
     }
+}
+
+TEST_CASE("A world binds its own missiles by object name in its own file (Kore E-5)")
+{
+    using namespace OpenYAMM;
+    const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
+    Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(sourceRoot, sourceRoot / "assets_dev", Engine::AssetScaleTier::X1, "mm6"));
+    Game::EffectDefinitionLoader loader(&assets);
+    std::string error;
+    const auto definitions = loader.load("engine/effects/library.yml", error);
+    REQUIRE_MESSAGE(definitions.has_value(), error);
+    Game::EffectLibrary library;
+    REQUIRE(library.replace(*definitions, error));
+    Game::ProjectileEffectBindings bindings;
+    REQUIRE_MESSAGE(Game::loadProjectileEffectBindings(assets, "engine/effects/projectiles.yml", library, bindings,
+        error), error);
+    const size_t engineObjects = bindings.objectNames().size();
+
+    // A world's file adds its objects; the engine's stay.
+    REQUIRE_MESSAGE(Game::parseWorldProjectileObjectBindings("schema: openyamm.projectileEffects.v1\nobjects:\n"
+        "  KR Seed Pod: {flight: openyamm:fx/projectile/fire_bolt, impact: openyamm:fx/impact/fire_small}\n",
+        "worlds/kore/effects/projectiles.yml", library, bindings, error), error);
+    CHECK_EQ(bindings.objectNames().size(), engineObjects + 1);
+    const Game::ProjectileEffectBinding *pPod =
+        bindings.find(Game::FxRecipes::ProjectileRecipe::FireBolt, "", "KR Seed Pod");
+    REQUIRE(pPod != nullptr);
+    CHECK_EQ(pPod->impact, "openyamm:fx/impact/fire_small");
+
+    // Bound twice, an engine section, or an unknown effect: refused.
+    CHECK_FALSE(Game::parseWorldProjectileObjectBindings("schema: openyamm.projectileEffects.v1\nobjects:\n"
+        "  KR Seed Pod: {flight: openyamm:fx/projectile/fire_bolt, impact: openyamm:fx/impact/fire_small}\n",
+        "worlds/other/effects/projectiles.yml", library, bindings, error));
+    CHECK(error.find("binds this object already") != std::string::npos);
+    CHECK_FALSE(Game::parseWorldProjectileObjectBindings("schema: openyamm.projectileEffects.v1\nobjects: {}\n"
+        "projectiles: {fire_bolt: {sprite: hidden}}\n", "worlds/kore/effects/projectiles.yml", library, bindings,
+        error));
+    CHECK(error.find("are the engine's") != std::string::npos);
+    CHECK_FALSE(Game::parseWorldProjectileObjectBindings("schema: openyamm.projectileEffects.v1\nobjects:\n"
+        "  KR Thorn: {flight: openyamm:fx/projectile/missing, impact: openyamm:fx/impact/fire_small}\n",
+        "worlds/kore/effects/projectiles.yml", library, bindings, error));
+    // No world file: nothing added.
+    Game::ProjectileEffectBindings none;
+    CHECK(Game::loadWorldProjectileObjectBindings(assets, "worlds/mm6/effects/projectiles.yml", library, none, error));
+    CHECK(none.empty());
 }
 
 TEST_CASE("Projectile model bindings parse object ids, models and lengths")

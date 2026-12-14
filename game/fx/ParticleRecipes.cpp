@@ -54,7 +54,7 @@ constexpr uint32_t ProjectileFxBloodRed = 0xff0000f0u;
 constexpr uint32_t ProjectileFxRed = 0xff0000ffu;
 constexpr uint32_t ProjectileFxWhite = 0xffffffffu;
 
-constexpr std::array<std::string_view, 64> ProjectileRecipeNames = {
+constexpr std::array<std::string_view, 84> ProjectileRecipeNames = {
     "none",
     "fire_bolt",
     "fireball",
@@ -116,6 +116,26 @@ constexpr std::array<std::string_view, 64> ProjectileRecipeNames = {
     "cold_trap",
     "poison_trap",
     "armageddon",
+    "arcane_magic_arrow",
+    "arcane_force_wave",
+    "arcane_spell_reaver",
+    "arcane_missiles",
+    "arcane_warding_rune",
+    "arcane_power_draw",
+    "arcane_cage",
+    "arcane_mana_storm",
+    "arcane_time_stop",
+    "summoning_swap",
+    "summoning_bulwark",
+    "summoning_sacrifice",
+    "summoning_conjure",
+    "runes_thunderclap",
+    "runes_thunder_rune",
+    "runes_thunder_bolt",
+    "fury_terrify",
+    "fury_whirlwind",
+    "fire_blast",
+    "spirit_arrow",
     "generic_particle_trail",
     "generic_fire_trail",
     "generic_line_trail",
@@ -689,6 +709,54 @@ ProjectileRecipe classifyProjectileRecipe(
     const std::string &spriteName,
     uint16_t objectFlags)
 {
+    // Several schools borrow other missiles' objects. Their spell decides before the names.
+    switch (spellIdFromValue(uint32_t(std::max(0, spellId))))
+    {
+        case SpellId::FireBlast:
+            return ProjectileRecipe::FireBlast;
+        case SpellId::SpiritArrow:
+            return ProjectileRecipe::SpiritArrow;
+        case SpellId::ArcaneMagicArrow:
+            return ProjectileRecipe::ArcaneMagicArrow;
+        case SpellId::ArcaneForceWave:
+            return ProjectileRecipe::ArcaneForceWave;
+        case SpellId::ArcaneSpellReaver:
+            return ProjectileRecipe::ArcaneSpellReaver;
+        case SpellId::ArcaneMissiles:
+            return ProjectileRecipe::ArcaneMissiles;
+        case SpellId::ArcaneWardingRune:
+            return ProjectileRecipe::ArcaneWardingRune;
+        case SpellId::ArcanePowerDraw:
+            return ProjectileRecipe::ArcanePowerDraw;
+        case SpellId::ArcaneCage:
+            return ProjectileRecipe::ArcaneCage;
+        case SpellId::ArcaneManaStorm:
+            return ProjectileRecipe::ArcaneManaStorm;
+        case SpellId::ArcaneTimeStop:
+            return ProjectileRecipe::ArcaneTimeStop;
+        case SpellId::SummonSwap:
+            return ProjectileRecipe::SummoningSwap;
+        case SpellId::SummonBulwark:
+            return ProjectileRecipe::SummoningBulwark;
+        case SpellId::SummonSacrificeAlly:
+            return ProjectileRecipe::SummoningSacrifice;
+        case SpellId::SummonConjureSwarm:
+        case SpellId::SummonGreaterSummoning:
+            return ProjectileRecipe::SummoningConjure;
+        case SpellId::RunesThunderclap:
+            return ProjectileRecipe::RunesThunderclap;
+        case SpellId::RunesThunderRune:
+            return ProjectileRecipe::RunesThunderRune;
+        case SpellId::RunesThunderBolt:
+            return ProjectileRecipe::RunesThunderBolt;
+        case SpellId::FuryTerrify:
+            return ProjectileRecipe::FuryTerrify;
+        case SpellId::FuryWhirlwind:
+            return ProjectileRecipe::FuryWhirlwind;
+        default:
+            break;
+    }
+
     if (spellId <= 0)
     {
         // Chest traps share the monster missiles' sprites, so their names decide first.
@@ -1103,6 +1171,12 @@ const ProjectileFxRecipe &projectileFxRecipe(ProjectileRecipe recipe)
         ProjectileFxWhite,
         0.0f,
         true);
+    static const ProjectileFxRecipe fireBlast = makeProjectileFxRecipe(
+        ProjectileFxPrimitive::SpellMesh, ProjectileFxPrimitive::SpellMesh, ProjectileFxMaterial::None,
+        ProjectileFxMaterial::None, 0xff236bffu, 104.0f, false);
+    static const ProjectileFxRecipe spiritArrow = makeProjectileFxRecipe(
+        ProjectileFxPrimitive::SpellMesh, ProjectileFxPrimitive::SpellMesh, ProjectileFxMaterial::None,
+        ProjectileFxMaterial::None, 0xffffce98u, 94.0f, false);
     static const ProjectileFxRecipe fireTrailRecipe = makeProjectileFxRecipe(
         ProjectileFxPrimitive::HangingTrail,
         ProjectileFxPrimitive::SingleCollisionBurst,
@@ -1364,6 +1438,10 @@ const ProjectileFxRecipe &projectileFxRecipe(ProjectileRecipe recipe)
 
     switch (recipe)
     {
+    case ProjectileRecipe::FireBlast:
+        return fireBlast;
+    case ProjectileRecipe::SpiritArrow:
+        return spiritArrow;
     case ProjectileRecipe::FireBolt:
     case ProjectileRecipe::MonsterFireBolt:
         return fireTrailRecipe;
@@ -1691,7 +1769,7 @@ float projectileRecipeBackOffset(ProjectileRecipe recipe, uint16_t radius)
 
 bool projectileRecipeIsBindingOnly(ProjectileRecipe recipe)
 {
-    return recipe >= ProjectileRecipe::Arrow && recipe <= ProjectileRecipe::Armageddon;
+    return recipe >= ProjectileRecipe::Arrow && recipe <= ProjectileRecipe::FuryWhirlwind;
 }
 
 bool projectileRecipeUsesDedicatedImpactFx(ProjectileRecipe recipe)

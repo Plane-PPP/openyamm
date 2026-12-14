@@ -64,7 +64,15 @@ public:
         Dark,
         DarkElf,
         Vampire,
-        Dragon
+        Dragon,
+        // Appended: a save stores the open page as this enum's index (Character::spellbookSchool).
+        Arcane,
+        // The Summoner layer's school (spells 144-154).
+        Summoning,
+        // The advanced_classes layer's class ability pages (spells 155-157 and 158-160): the Barbarian's and the
+        // Jarl's.
+        Fury,
+        Runes
     };
 
     enum class ItemInspectSourceType
@@ -193,6 +201,9 @@ public:
     struct CharacterInspectOverlayState
     {
         bool active = false;
+        // The class view of the character instead of a popup (the right button on the page's name and class;
+        // GameplayClassInfoView.h).
+        bool classInfo = false;
         std::string title;
         std::string body;
         CharacterInspectMasteryLine normal = {};
@@ -235,6 +246,8 @@ public:
         std::string portraitTextureName;
         std::string hitPointsText;
         std::string spellPointsText;
+        // The name on the spell points' row for a class whose bar replaces them (ClassResources.h); empty for SP.
+        std::string spellPointsLabel;
         std::string conditionText;
         std::string quickSpellText;
         // An MM9 hireling's rows (level, HP, AC, condition, attacks, spells, resistances) in place of the member's
@@ -274,6 +287,10 @@ public:
         std::string school;
         int manaCost = 0;
         bool hasManaCost = false;
+        // A class ability (ClassAbilities.h): its bar's name in the cost's label and the cost as costText says;
+        // both empty for a spell.
+        std::string costLabel;
+        std::string costText;
         std::string title;
         std::string body;
         std::string normal;
@@ -703,6 +720,8 @@ public:
         // pointer (an index in the talent table) for the detail card. Not saved.
         bool talentsView = false;
         std::optional<size_t> talentHover;
+        // The path tab shown before the first rank (a TalentTree's number); none: the one that suits the class.
+        std::optional<uint8_t> talentTab;
         size_t adventurersInnScrollOffset = 0;
         AlchemyBenchState alchemyBench = {};
     };
@@ -808,9 +827,9 @@ public:
         bool lloydRecallMode = false;
         // The Town Portal map shown (a `town_portal_switch.txt` group); empty: the current map's continent.
         std::string townPortalContinent;
-        // The Web of Worlds chart's selection: a planet (web_of_worlds table index) or one of its signals, and the
-        // beacon Travel goes to (none: the planet's first lit one).
-        size_t webPlanet = 0;
+        // The Web of Worlds chart's selection: a planet (web_of_worlds table index; none: the party's planet, else
+        // the last chosen) or one of its signals, and the beacon Travel goes to (none: the planet's first lit one).
+        std::optional<size_t> webPlanet;
         WebOfWorldsProgressReading webProgress;
         std::optional<size_t> webSignal;
         std::optional<size_t> webBeacon;
