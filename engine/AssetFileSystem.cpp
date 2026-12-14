@@ -270,7 +270,12 @@ bool worldMountsOnRequest(const std::filesystem::path &worldRoot)
 
     try
     {
-        const YAML::Node mount = YAML::LoadFile(manifestPath.string())["mount"];
+        std::ifstream manifest(manifestPath);
+        if (!manifest)
+        {
+            return false;
+        }
+        const YAML::Node mount = YAML::Load(manifest)["mount"];
         return mount && mount.IsScalar() && mount.as<std::string>() == "on_request";
     }
     catch (const std::exception &)
