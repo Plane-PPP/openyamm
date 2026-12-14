@@ -15,7 +15,7 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 upstream311 indoor-bake native-ui
+            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 upstream311 upstream318 upstream319 indoor-bake native-ui
             maw24)
 fi
 
@@ -126,6 +126,34 @@ for group in "${groups[@]}"; do
             run upstream-311-runtime-tests "$runtime" \
                 --source-file='*MawSync37601b87*RuntimeTests.cpp' || upstream311_status=$?
             (exit "$upstream311_status") ;;
+        upstream318)
+            # New sources since 3.11: Arcane, class layers, Summoner pets, quest markers and held-hour tracking.
+            upstream318_unit_sources=(
+                "*AdvancedClassesLayerTests.cpp" "*AdvancedClassesPromotionTests.cpp" "*ArcaneSchoolTests.cpp"
+                "*ArcaneSpellTests.cpp" "*ClassAbilitiesTests.cpp" "*ClassInfoTests.cpp" "*ClassResourcesTests.cpp"
+                "*ClassWeaponsTests.cpp" "*MarksmanDamageTests.cpp" "*PetHudLayoutTests.cpp"
+                "*QuestHandInMarkerTests.cpp" "*SchoolEnchantTests.cpp" "*Summoner*Tests.cpp"
+                "*TimeStopScreenEffectTests.cpp")
+            upstream318_runtime_sources=(
+                "*BarbarianSoloPageWorldTests.cpp" "*HeldHourRuntimeTests.cpp" "*QuestMarkerDoorRuntimeTests.cpp")
+            upstream318_status=0
+            run upstream-318-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream318_unit_sources[*]}")" || upstream318_status=$?
+            run upstream-318-runtime-tests "$runtime" --source-file="$(IFS=,; echo "${upstream318_runtime_sources[*]}")" || upstream318_status=$?
+            (exit "$upstream318_status") ;;
+        upstream319)
+            # Rise of Baa, Doomfall save migration, class abilities and co-op rule changes.
+            upstream319_unit_sources=(
+                "*ActorBehaviorRuntimeTests.cpp" "*AdvancedClassesPromotionTests.cpp" "*ClassAbilitiesTests.cpp"
+                "*ClassWeaponsTests.cpp" "*CompletionCertificateTests.cpp" "*CoopRulesTests.cpp"
+                "*GameplayActorAiSystemTests.cpp" "*GameplayHudGeometryTests.cpp" "*MawClassTests.cpp"
+                "*MawMonsterLevelTests.cpp" "*Mm9MonsterAiTests.cpp" "*MonsterModifierTests.cpp"
+                "*RulesetTests.cpp" "*ScriptedMapRegressionTests.cpp" "*SummonerLayerTests.cpp")
+            upstream319_runtime_sources=(
+                "*CoopNetTests.cpp" "*IndoorActorDetectionRuntimeTests.cpp" "*NewGameScreenTests.cpp")
+            upstream319_status=0
+            run upstream-319-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream319_unit_sources[*]}")" || upstream319_status=$?
+            run upstream-319-runtime-tests "$runtime" --source-file="$(IFS=,; echo "${upstream319_runtime_sources[*]}")" || upstream319_status=$?
+            (exit "$upstream319_status") ;;
         indoor-bake)
             # The indoor bake series (continuous charts, chart denoising, .lightdir, directional_lightmaps).
             run indoor-bake-tests "$unit" --source-file='*IndoorBakedLightingTests.cpp' ;;
