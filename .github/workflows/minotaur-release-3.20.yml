@@ -1,0 +1,339 @@
+name: Publish verified Minotaur 3.20
+
+# Preserve the two Windows updates the author installed and checked on Windows 11 on 2026-12-14, before their CI
+# artifacts expire on 2026-12-21:
+# - #62 (ffb2aaff4dcc) brings OpenYAMM 3.12-3.20 over #61. Its ZIP is over the 2 GiB release asset limit, so it is
+#   cut into parts that join back into the unchanged CI ZIP (SHA-256 checked here and by Join-MinotaurUpdate.cmd).
+# - #63 (f3c1a72440af) goes over #62 and changes only the program: a new Medusa game no longer closes on the
+#   continent screen. It becomes the latest release.
+# Both runs passed every job and step; the checks below require that.
+#
+# GITHUB_TOKEN cannot create a release whose target_commitish differs from the default branch under
+# .github/workflows/ (HTTP 403 "Resource not accessible by integration"; it would need workflows:write, which a
+# workflow cannot request). The tags are therefore created beforehand by an authorized push on the source commits,
+# and each release is created on its existing tag with --verify-tag and no --target.
+on:
+  push:
+    branches: [integration/minotaur-v3.20-20261214]
+    paths: [.github/workflows/minotaur-release-3.20.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-minotaur-3.20
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Plane-PPP/openyamm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the CI artifacts and publish the unchanged ZIPs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import math
+          import pathlib
+          import subprocess
+          import time
+          import zipfile
+
+          repo = 'Plane-PPP/openyamm'
+          source_branch = 'integration/minotaur-v3.20-20261214'
+          docs_commit = 'f3c1a72440afd006bd2f07ed2d876556277f4d35'
+          part_limit = 1_900_000_000  # release assets must be under 2 GiB
+          jobs_expected = {
+              'Preflight (workflow, tools, update base)',
+              'Desktop content (Linux)',
+              'Windows x64 program and tests',
+              'Offline updater tests (Windows PowerShell 5.1)',
+              'Windows packages and scenarios',
+          }
+          packaging_steps = [
+              'Create incremental ZIP and next baseline',
+              'Upload incremental ZIP',
+              'Upload baseline and size/checksum report',
+              'Play the packaged game',
+          ]
+          builds = [
+              {
+                  'number': 62,
+                  'run_id': 49251981509,
+                  'source': 'ffb2aaff4dcc24c68b2c5c69d9030aa26450040b',
+                  'tag': 'minotaur-3.20-ffb2aaff4dcc-62-1',
+                  'base': 'minotaur-3.11-5e6d306ea3c9-61-1',
+                  'package_id': 16741788310,
+                  'metadata_id': 16741558663,
+                  'size': 5916300777,
+                  'sha': '62da55b0f4c94c5fce1f65f0910dae1e37a52c091148e650dd4554fed44e2047',
+                  'latest': False,
+              },
+              {
+                  'number': 63,
+                  'run_id': 49304489643,
+                  'source': 'f3c1a72440afd006bd2f07ed2d876556277f4d35',
+                  'tag': 'minotaur-3.20-f3c1a72440af-63-1',
+                  'base': 'minotaur-3.20-ffb2aaff4dcc-62-1',
+                  'package_id': 16765243407,
+                  'metadata_id': 16765538130,
+                  'size': 29055004,
+                  'sha': '99ff2539a50e817819246099036097c12928b8255184031eda898986801a4765',
+                  'latest': True,
+              },
+          ]
+
+          def gh(*args):
+              subprocess.run(['gh', *args], check=True)
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}']))
+
+          def artifact_url(artifact_id):
+              return f'repos/{repo}/actions/artifacts/{artifact_id}/zip'
+
+          def download(artifact_id, path):
+              with path.open('wb') as stream:
+                  subprocess.run(['gh', 'api', artifact_url(artifact_id)], stdout=stream, check=True)
+
+          def sha256(path):
+              with path.open('rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+          def gib(n):
+              return f'{n / 2**30:.2f}'.replace('.', ',') + ' ГиБ'
+
+          def find_release(tag):
+              return next((release for release in api('releases?per_page=100') if release['tag_name'] == tag), None)
+
+          def join_script(filename, sha, names):
+              lines = ['@echo off', 'setlocal', 'cd /d "%~dp0"']
+              lines += [f'if not exist "{n}" (echo Missing {n} & pause & exit /b 1)' for n in names]
+              lines += [f'echo Joining {filename} ...',
+                        'copy /b ' + '+'.join(f'"{n}"' for n in names) + f' "{filename}" >nul',
+                        'if errorlevel 1 (echo Join failed & pause & exit /b 1)',
+                        'echo Checking SHA-256 ...',
+                        'powershell -NoProfile -ExecutionPolicy Bypass -Command "if ((Get-FileHash -Algorithm '
+                        f"SHA256 -LiteralPath '{filename}').Hash -ieq '{sha}') {{ exit 0 }} else {{ exit 1 }}\"",
+                        'if errorlevel 1 (echo SHA-256 mismatch: download the parts again & pause & exit /b 1)',
+                        f'echo OK: {filename}',
+                        'pause']
+              return '\r\n'.join(lines) + '\r\n'
+
+          def download_text(build, filename, names):
+              if len(names) == 1:
+                  return f'Скачайте `{filename}` и сверьте SHA-256 со строкой внизу или с `SHA256SUMS.txt`.'
+              joined = '+'.join(f'"{x}"' for x in names)
+              listed = ', '.join(f'`{x}`' for x in names)
+              return f"""GitHub принимает файлы меньше 2 ГиБ, поэтому ZIP из CI разрезан на {len(names)} части без изменений.
+
+          1. Скачайте {listed} и `Join-MinotaurUpdate.cmd` в одну папку.
+          2. Запустите `Join-MinotaurUpdate.cmd`: он склеит `{filename}` и сверит его SHA-256.
+             Вручную: `copy /b {joined} "{filename}"` в cmd, затем `certutil -hashfile {filename} SHA256`
+             и сверка со строкой внизу или с `SHA256SUMS.txt`.
+
+          Если рядом с частью остался файл `.aria2`, `.part` или `.crdownload`, дождитесь окончания скачивания."""
+
+          def notes_text(build, report, filename, names):
+              tag, base, sha, size = build['tag'], build['base'], build['sha'], build['size']
+              size_text = format(size, ',').replace(',', ' ')
+              docs = f'https://github.com/{repo}/blob/{docs_commit}/docs/research/openyamm-3.20-integration.md'
+              notes = f'https://github.com/{repo}/blob/{docs_commit}/BUILD-NOTES.md'
+              if build['number'] == 62:
+                  intro = f"""Windows ZIP-патч из CI-сборки #62 для установленного Minotaur Rebalance 3.11 (#61). Сборка включает
+          изменения OpenYAMM 3.12–3.20: Arcane Magic, новые классы и призыв, Doomfall, Rise of Baa для Standard и MAW,
+          восстановленные заклинания MM6, обновления MAW и пошагового боя. Lethal Strike получил ID 53, его цены, пороги
+          и учителя прежние. Новые сохранения пишутся в формате `OYMINO1/v231`, прежние сохранения `v209` читаются.
+
+          **После #62 обязательно установите #63** (`minotaur-3.20-f3c1a72440af-63-1`): в #62 новая игра Medusa
+          закрывается на экране выбора континента."""
+                  checked = """В CI прошли все задания: проверка workflow и базы, контент, программа и Windows-тесты, тесты установщика
+          в PowerShell 5.1, сборка пакета и игра собранного пакета. 14 декабря 2026 года автор установил #62 на Windows 11;
+          вместе с #63 сборка проверена: новая игра Medusa начинается в Школе, прежние сохранения загружаются."""
+              else:
+                  intro = f"""Windows ZIP-патч из CI-сборки #63 поверх #62 (`{base}`). Меняется только программа: при выборе
+          правил Medusa новая игра больше не закрывается с `Missing menu element: ContinentSelectionEnrothButton`.
+          Карточки стартов правил рисуются по шаблону карточек континентов OpenYAMM 3.2+.
+
+          С #61 обновляйтесь по порядку: сначала #62 (`minotaur-3.20-ffb2aaff4dcc-62-1`), затем этот патч."""
+                  checked = """В CI прошли все задания: проверка workflow и базы, контент, программа и Windows-тесты, тесты установщика
+          в PowerShell 5.1, сборка пакета и игра собранного пакета. 14 декабря 2026 года автор установил #63 поверх #62
+          на Windows 11: новая игра Medusa начинается в Школе, прежние сохранения загружаются."""
+              return f"""## Minotaur Rebalance на OpenYAMM 3.20 — сборка #{build['number']}
+
+          {intro}
+
+          Установите обновление поверх `{base}`. Версия после установки — `{tag}`.
+          Пакет собран из `{build['source']}` на базе [OpenYAMM v3.20](https://github.com/pjasicek/openyamm/releases/tag/v3.20)
+          (`027e4fee6176a3f58e596b5297f38b9097e20568`).
+
+          В ZIP входят {report['changed_packs']} изменённых пакетов ({gib(report['changed_pack_bytes'])}).
+          Ещё {report['reused_packs']} пакетов ({gib(report['reused_pack_bytes'])}) используются из установленной игры.
+          Размер ZIP — {size_text} байт ({gib(size)}).
+
+          ### Скачивание
+
+          {download_text(build, filename, names)}
+
+          ### Установка
+
+          1. Закройте игру и отдельно скопируйте `saves` и `settings.ini`.
+          2. Распакуйте ZIP в папку игры и запустите `Apply-MinotaurUpdate.cmd` из папки обновления.
+          3. Запустите `OpenYAMM.exe`, загрузите прежнее сохранение и проверьте запись и загрузку нового слота.
+
+          Установщик сохраняет копию сейвов и настроек в `backups/minotaur/` и оставляет прежнюю программу и ресурсы
+          для отката. Новые сейвы нельзя открыть в старой версии мода: при откате используйте копию сохранений,
+          сделанную до обновления.
+
+          {checked}
+          [Запуск CI](https://github.com/{repo}/actions/runs/{build['run_id']}) · [Отчёт об интеграции 3.20]({docs}) · [Заметки сборки]({notes})
+
+          SHA-256 ZIP — `{sha}`.
+          """
+
+          def verify_run(build):
+              run_id = build['run_id']
+              run = api(f'actions/runs/{run_id}')
+              assert run['status'] == 'completed' and run['conclusion'] == 'success', 'Build did not pass'
+              assert run['head_sha'] == build['source'] and run['head_branch'] == source_branch
+              assert run['path'] == '.github/workflows/minotaur-windows.yml'
+              jobs = {job['name']: job for job in api(f'actions/runs/{run_id}/jobs?per_page=100')['jobs']}
+              assert set(jobs) == jobs_expected, f'Unexpected jobs: {sorted(jobs)}'
+              for name, job in jobs.items():
+                  assert job['conclusion'] == 'success', f'{name}: {job["conclusion"]}'
+                  failed = [s['name'] for s in job['steps'] if s['conclusion'] not in ('success', 'skipped')]
+                  assert not failed, f'{name}: failed steps {failed}'
+              conclusions = {s['name']: s['conclusion'] for s in jobs['Windows packages and scenarios']['steps']}
+              for name in packaging_steps:
+                  assert conclusions.get(name) == 'success', f'{name}: {conclusions.get(name)}'
+
+          def write_package(build, filename, out):
+              """The CI ZIP as one asset, or cut into parts while it downloads (no second full copy on disk)."""
+              size, sha = build['size'], build['sha']
+              parts = math.ceil(size / part_limit)
+              if parts == 1:
+                  path = out / filename
+                  download(build['package_id'], path)
+                  assert path.stat().st_size == size and sha256(path) == sha, 'CI ZIP checksum mismatch'
+                  return [filename]
+              chunk = math.ceil(size / parts)
+              names = [f'{filename}.{i:03d}' for i in range(1, parts + 1)]
+              process = subprocess.Popen(['gh', 'api', artifact_url(build['package_id'])], stdout=subprocess.PIPE)
+              digest = hashlib.sha256()
+              total = 0
+              for name in names:
+                  remaining = chunk
+                  with (out / name).open('wb') as part:
+                      while remaining:
+                          block = process.stdout.read(min(remaining, 64 << 20))
+                          if not block:
+                              break
+                          part.write(block)
+                          digest.update(block)
+                          total += len(block)
+                          remaining -= len(block)
+              assert not process.stdout.read(1), 'The CI ZIP is longer than expected'
+              assert process.wait() == 0, 'Downloading the CI ZIP failed'
+              assert total == size and digest.hexdigest() == sha, 'CI ZIP checksum mismatch'
+              joined = hashlib.sha256()
+              for name in names:
+                  assert 0 < (out / name).stat().st_size < 2**31
+                  with (out / name).open('rb') as part:
+                      for block in iter(lambda: part.read(64 << 20), b''):
+                          joined.update(block)
+              assert joined.hexdigest() == sha, 'The parts do not join into the CI ZIP'
+              (out / 'Join-MinotaurUpdate.cmd').write_bytes(join_script(filename, sha, names).encode('ascii'))
+              print(f'{build["tag"]}: cut into {parts} parts that join into the CI ZIP', flush=True)
+              return names
+
+          def publish(build):
+              tag, source, sha, size = build['tag'], build['source'], build['sha'], build['size']
+              filename = f'Minotaur-Update-{tag}.zip'
+              tag_ref = f'refs/tags/{tag}'
+              refs = [ref for ref in api(f'git/matching-refs/tags/{tag}') if ref['ref'] == tag_ref]
+              assert refs, f'{tag}: push the tag on {source} first'
+              assert refs[0]['object']['type'] == 'commit' and refs[0]['object']['sha'] == source, \
+                  f'{tag}: tag points to another source'
+              existing = find_release(tag)
+              if existing is not None and not existing['draft']:
+                  print(f'{tag}: already published at {existing["html_url"]}', flush=True)
+                  return
+
+              verify_run(build)
+              artifacts = {a['id']: a for a in api(f'actions/runs/{build["run_id"]}/artifacts?per_page=100')['artifacts']}
+              package, metadata = artifacts[build['package_id']], artifacts[build['metadata_id']]
+              assert not package['expired'] and not metadata['expired'], 'A CI artifact expired'
+              assert package['name'] == filename and package['size_in_bytes'] == size
+              assert package['digest'] == 'sha256:' + sha
+              assert metadata['name'] == f'minotaur-update-metadata-{source}'
+
+              work = pathlib.Path(f'work-{build["number"]}')
+              out = pathlib.Path(f'release-assets-{build["number"]}')
+              work.mkdir()
+              out.mkdir()
+              metadata_path = work / 'metadata.zip'
+              download(build['metadata_id'], metadata_path)
+              with zipfile.ZipFile(metadata_path) as archive:
+                  report_bytes = archive.read(f'Minotaur-Update-{tag}.json')
+                  baseline_bytes = archive.read('minotaur-baseline.json')
+              report = json.loads(report_bytes)
+              baseline = json.loads(baseline_bytes)
+              assert report['source_sha'] == source and report['base'] == build['base'] and report['target'] == tag
+              assert report['archive_sha256'] == sha and report['archive_bytes'] == size
+              assert baseline['source_sha'] == source and baseline['version'] == tag
+
+              names = write_package(build, filename, out)
+              print(f'{tag}: verified unchanged ZIP, {size} bytes', flush=True)
+              sums = ''.join(f'{sha256(out / n)}  {n}\n' for n in names)
+              if len(names) > 1:
+                  sums += f'{sha}  {filename}\n'
+              (out / 'SHA256SUMS.txt').write_text(sums, encoding='utf-8')
+              (out / 'update-report.json').write_bytes(report_bytes)
+              (out / 'minotaur-baseline.json').write_bytes(baseline_bytes)
+              notes = work / 'release-notes.md'
+              notes.write_text(notes_text(build, report, filename, names), encoding='utf-8')
+
+              release = existing
+              if release is None:
+                  gh('release', 'create', tag, '--repo', repo, '--verify-tag',
+                     '--title', f'Minotaur Rebalance 3.20 — Windows update #{build["number"]}',
+                     '--notes-file', str(notes), '--draft', '--latest=false')
+                  for _ in range(30):  # a new draft takes a moment to show up in the list
+                      release = find_release(tag)
+                      if release is not None:
+                          break
+                      time.sleep(2)
+              assert release is not None and release['draft']
+              assert api(f'git/ref/tags/{tag}')['object']['sha'] == source
+              release_id = release['id']
+              paths = sorted(out.iterdir())
+              gh('release', 'upload', tag, '--repo', repo, '--clobber', *[str(path) for path in paths])
+              release = api(f'releases/{release_id}')
+              assets = {asset['name']: asset for asset in release['assets']}
+              assert set(assets) == {path.name for path in paths}, 'Incomplete release assets'
+              for path in paths:
+                  asset = assets[path.name]
+                  assert asset['state'] == 'uploaded' and asset['size'] == path.stat().st_size
+                  assert asset['digest'] == 'sha256:' + sha256(path), f'Release asset checksum mismatch: {path.name}'
+              gh('release', 'edit', tag, '--repo', repo, '--notes-file', str(notes),
+                 '--draft=false', f'--latest={"true" if build["latest"] else "false"}')
+              release = api(f'releases/{release_id}')
+              assert not release['draft'] and not release['prerelease']
+              assert api(f'git/ref/tags/{tag}')['object']['sha'] == source
+              print('Published', release['html_url'], flush=True)
+              for asset in release['assets']:
+                  print('  ', asset['name'], asset['size'], asset['browser_download_url'], flush=True)
+              for path in paths:  # free the runner's disk before the next build
+                  path.unlink()
+
+          for build in builds:  # #62 first, so #63 is published last and marked latest
+              publish(build)
+          PY
