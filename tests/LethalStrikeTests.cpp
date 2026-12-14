@@ -709,6 +709,13 @@ TEST_CASE("Lethal Strike Luck counts a worn Luck item exactly as Stats shows it"
     CHECK_EQ(sheet.luck.actual, 90);
     CHECK_EQ(GameMechanics::lethalStrikeLuck(*pMember), sheet.luck.actual);
     CHECK(GameMechanics::lethalStrikeLuckBonus(*pMember) == doctest::Approx(4.5));
+
+    REQUIRE(party.applyMemberCondition(0, CharacterCondition::Drunk));
+    const CharacterSheetSummary drunk = GameMechanics::buildCharacterSheetSummary(*pMember, &data().itemTable,
+        &data().standardItemEnchantTable, &data().specialItemEnchantTable);
+    CHECK_EQ(drunk.luck.actual, 170);
+    CHECK_EQ(GameMechanics::lethalStrikeLuck(*pMember), drunk.luck.actual);
+    CHECK(GameMechanics::lethalStrikeLuckBonus(*pMember) == doctest::Approx(8.5));
 }
 
 TEST_CASE("Lethal Strike Luck adds half a percentage point per complete ten at every rank")
