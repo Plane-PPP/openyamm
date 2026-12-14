@@ -19,6 +19,14 @@ The cards now use the template, and a test lays them out. The author chose a sma
 its run baseline, unchanged, is in `packaging/minotaur/bases/` and is the `latest-baseline`. #61 stays the
 confirmed base until a build with the fix passes the author's check.
 
+Windows run #63 (`49304489643`, source `f3c1a72440af`) built `minotaur-3.20-f3c1a72440af-63-1` over #62, and
+every job passed. Its ZIP has 29 055 004 bytes, SHA-256
+`99ff2539a50e817819246099036097c12928b8255184031eda898986801a4765`. It changes only the program: 0 changed
+packs and 418 reused. On 2026-12-14 the author installed #63 over #62 on Windows 11. A new Medusa game starts in
+the School of Magic, and older saves load. #63 is the confirmed installed base for the next Windows update. Its run
+baseline is in `packaging/minotaur/bases/`, unchanged, and is the `latest-baseline`. To reach #63 from #61,
+install the #62 update and then the #63 update.
+
 # OpenYAMM 3.19 local integration (2026-12-14)
 
 The port integrates OpenYAMM `21b6089382eca628b6e27180fb06f25ca37a0161`.
