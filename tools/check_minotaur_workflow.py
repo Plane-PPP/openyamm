@@ -82,7 +82,9 @@ def main():
         problems.append("windows job does not check out /devdocs/maw/data/ for the MAW formula regression tables")
 
     text = (ROOT / ".github/workflows/minotaur-windows.yml").read_text(encoding="utf-8")
-    for scenario in sorted(set(re.findall(r"\b((?:release|mm9|rulesets|rise_of_baa|shared_fx|turn_based)/[\w./-]+\.yml)", text))):
+    for scenario in sorted(set(re.findall(
+        r"\b((?:release|mm[6789]|rulesets|rise_of_baa|shared_fx|turn_based)/[\w./-]+\.yml)", text
+    ))):
         if not (ROOT / "tests/scenarios" / scenario).is_file():
             problems.append(f"the workflow plays a missing scenario: tests/scenarios/{scenario}")
     groups = set(re.findall(r"^\s+([a-z0-9-]+)\)$", (ROOT / "tools/minotaur_ci_tests.sh").read_text(), re.M))

@@ -15,7 +15,8 @@ shift
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
     groups=(gameplay world medusa-importer updater upstream-ai upstream-indoor roguelike mm9 upstream24 upstream27 upstream32
-            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 upstream311 upstream318 upstream319 indoor-bake native-ui
+            upstream34 upstream35 upstream36 upstream38 upstream39 upstream310 upstream311 upstream318 upstream319 upstream320
+            indoor-bake native-ui
             maw24)
 fi
 
@@ -154,6 +155,19 @@ for group in "${groups[@]}"; do
             run upstream-319-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream319_unit_sources[*]}")" || upstream319_status=$?
             run upstream-319-runtime-tests "$runtime" --source-file="$(IFS=,; echo "${upstream319_runtime_sources[*]}")" || upstream319_status=$?
             (exit "$upstream319_status") ;;
+        upstream320)
+            # MAW formulas, MM7 transport and summons, actor targeting and turn-based bow release.
+            upstream320_unit_sources=(
+                "*AdvancedClassesPromotionTests.cpp" "*GameplayActorAiSystemTests.cpp" "*HouseDialogueRegressionTests.cpp"
+                "*InventoryEquipRegressionTests.cpp" "*MawAuditCombatSpellTests.cpp" "*MawBossAffixTests.cpp"
+                "*MawClassTests.cpp" "*MawCombatFormulaTests.cpp" "*MawGapTests.cpp" "*MawSkillTests.cpp"
+                "*MawSpellClassTests.cpp" "*MawSpellTests.cpp" "*MawSync37601b87AscensionTests.cpp"
+                "*MawSync37601b87CombatTests.cpp" "*MawSync37601b87CrowdControlTests.cpp"
+                "*MawSync37601b87SpellTests.cpp" "*ScriptedMapRegressionTests.cpp")
+            upstream320_status=0
+            run upstream-320-unit-tests "$unit" --source-file="$(IFS=,; echo "${upstream320_unit_sources[*]}")" || upstream320_status=$?
+            run upstream-320-runtime-tests "$runtime" --source-file='*GameplaySpellServiceTests.cpp' || upstream320_status=$?
+            (exit "$upstream320_status") ;;
         indoor-bake)
             # The indoor bake series (continuous charts, chart denoising, .lightdir, directional_lightmaps).
             run indoor-bake-tests "$unit" --source-file='*IndoorBakedLightingTests.cpp' ;;

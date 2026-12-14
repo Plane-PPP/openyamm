@@ -72,8 +72,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MINOTAUR_UPSTREAM_VERSION: "3.19"
-  MINOTAUR_UPSTREAM_SHA: 21b6089382eca628b6e27180fb06f25ca37a0161
+  MINOTAUR_UPSTREAM_VERSION: "3.20"
+  MINOTAUR_UPSTREAM_SHA: 027e4fee6176a3f58e596b5297f38b9097e20568
   MINOTAUR_PACKAGE_MODE: ${{ inputs.package_mode || 'update' }}
 
 jobs:
@@ -628,7 +628,9 @@ jobs:
               rulesets/roguelike_v194_save.yml rulesets/roguelike_v202_save.yml rulesets/roguelike_v203_save.yml \
               rulesets/roguelike_v207_save.yml rulesets/roguelike_v209_save.yml rulesets/roguelike_worlds.yml \
               rulesets/standard_exit_dialog.yml rise_of_baa/encounters.yml \
-              mm8/plane_gateway_keeps_buffs.yml turn_based/maw_potion_spends_turn.yml; do
+              mm8/plane_gateway_keeps_buffs.yml turn_based/maw_potion_spends_turn.yml \
+              mm7/druid_promotion_paths.yml mm7/erathia_bracada_transport.yml mm7/haunted_mansion_summon.yml \
+              rulesets/maw_temple_and_scroll_auras.yml; do
             number=$((number + 1))
             echo "::group::$scenario"
             mkdir -p "users/$number"
