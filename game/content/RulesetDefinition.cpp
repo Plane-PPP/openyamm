@@ -561,6 +561,11 @@ RulesetOptions RulesetDefinition::defaultOptions() const
     return options;
 }
 
+bool RulesetDefinition::supportsAdventureScenarios() const
+{
+    return isStandard() || id == MawRulesetId;
+}
+
 bool RulesetDefinition::offers(const RulesetOptions &options) const
 {
     const auto offered = [](const auto &values, auto value)
@@ -570,6 +575,7 @@ bool RulesetDefinition::offers(const RulesetOptions &options) const
 
     const RulesetOptions defaults = defaultOptions();
     return rulesetOptionsValid(options)
+        && (options.scenario == AdventureScenario::Original || supportsAdventureScenarios())
         && (choices.difficulties.empty() ? options.difficulty == defaults.difficulty
                                          : offered(choices.difficulties, options.difficulty))
         && (choices.progressions.empty() ? options.progression == defaults.progression

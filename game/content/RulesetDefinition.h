@@ -118,6 +118,7 @@ struct RulesetDefinition
 
     bool isStandard() const;
     bool supportsWorld(const std::string &worldId) const;
+    bool supportsAdventureScenarios() const;
     // Custom new-game cards replace the continent cards.
     std::vector<RulesetStartCard> startCards;
     bool hasRulesChoices() const;

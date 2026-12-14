@@ -13229,6 +13229,12 @@ bool GameApplication::activateRuleset(
         return false;
     }
 
+    if (scenario != AdventureScenario::Original && !ruleset->supportsAdventureScenarios())
+    {
+        error = Engine::tr("Rise of Baa requires Standard MMMerge or MAW.");
+        return false;
+    }
+
     GAMEPLAY_DEBUG_TRACE(
         "ruleset_activated ruleset=\"" + ruleset->id + "\""
         + " previous=\"" + m_gameDataLoader.activeRuleset().id + "\""

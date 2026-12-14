@@ -484,6 +484,16 @@ TEST_CASE("Rise of Baa is an independent adventure scenario under both rulesets"
     CHECK(selection.options.scenario == AdventureScenario::Original);
     REQUIRE(applyRulesetOptionIds("rise_of_baa:solo:df_brutal", selection.options));
     CHECK(selection.options.scenario == AdventureScenario::RiseOfBaa);
+    CHECK(standardRulesetDefinition().offers(selection.options));
+    for (const char *id : {"roguelike", "medusa"})
+    {
+        RulesetDefinition custom;
+        custom.id = id;
+        RulesetOptions options = custom.defaultOptions();
+        CHECK(custom.offers(options));
+        options.scenario = AdventureScenario::RiseOfBaa;
+        CHECK_FALSE(custom.offers(options));
+    }
     CHECK(describeRulesetSelection(selection, "") == "Solo run · Rise of Baa · Doomfall Brutal / Normal / Off");
     for (const char *id : {StandardRulesetId, MawRulesetId})
     {

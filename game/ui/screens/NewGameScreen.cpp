@@ -2237,7 +2237,7 @@ void NewGameScreen::switchRuleset(const RulesetDefinition &next)
     const auto stored = m_rulesetOptions.find(next.id);
     m_ruleset = {next.id, stored != m_rulesetOptions.end() ? stored->second : next.defaultOptions()};
     m_ruleset.options.doomfall = doomfall;
-    m_ruleset.options.scenario = scenario;
+    m_ruleset.options.scenario = next.supportsAdventureScenarios() ? scenario : AdventureScenario::Original;
 }
 
 void NewGameScreen::drawRulesetSwitch()
@@ -2907,7 +2907,8 @@ void NewGameScreen::drawContinentSelection(float deltaSeconds)
         return;
     }
     const std::string scenario = Engine::tr(adventureScenarioName(m_ruleset.options.scenario));
-    if (action("ContinentSelectionScenarioButton", true, Engine::tr("Scenario · {name}", {{"name", scenario}})))
+    if (chosenRulesetDefinition().supportsAdventureScenarios()
+        && action("ContinentSelectionScenarioButton", true, Engine::tr("Scenario · {name}", {{"name", scenario}})))
     {
         m_rulesPage = RulesPage::Scenario;
     }
