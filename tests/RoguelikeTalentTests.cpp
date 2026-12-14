@@ -1059,14 +1059,14 @@ TEST_CASE("Minotaur frozen 2.4 v1 run (patch #51): talents by id survive 2.7, th
     REQUIRE(data().itemTable.get(220) != nullptr);
     CHECK(data().itemTable.get(220)->isEmptyAlchemyBottle);
 
-    // Written by this version (OYMINO1/v209, upstream 208) and read back: the same talents.
+    // Written by this version (OYMINO1/v231, upstream 230) and read back: the same talents.
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / "openyamm-roguelike-v1-roundtrip.oysav";
     REQUIRE_MESSAGE(saveGameDataToPath(path, *save, error), error);
     std::optional<GameSaveData> restored = loadGameDataFromPath(path, error);
     std::filesystem::remove(path);
     REQUIRE_MESSAGE(restored, error);
-    CHECK_EQ(restored->sourceSaveVersion, 208u);
+    CHECK_EQ(restored->sourceSaveVersion, 230u);
 
     for (size_t index = 0; index < ranks.size(); ++index)
     {
@@ -1122,12 +1122,12 @@ TEST_CASE("Minotaur frozen v202 reads as schema 201 and round trips with the new
     loot.identified = true;
     save.party.pouches[size_t(ItemPouch::Loot)].push_back(loot);
 
-    const auto path = std::filesystem::temp_directory_path() / "minotaur-v202-to-v209.oysav";
+    const auto path = std::filesystem::temp_directory_path() / "minotaur-v202-to-v231.oysav";
     REQUIRE_MESSAGE(saveGameDataToPath(path, save, error), error);
     const auto restored = loadGameDataFromPath(path, error);
     std::filesystem::remove(path);
     REQUIRE_MESSAGE(restored, error);
-    CHECK_EQ(restored->sourceSaveVersion, 208u);
+    CHECK_EQ(restored->sourceSaveVersion, 230u);
     CHECK(restored->ruleset == old->ruleset);
     CHECK(restored->namedGlobalVars == old->namedGlobalVars);
     CHECK_EQ(restored->party.gold, old->party.gold);
@@ -1141,7 +1141,7 @@ TEST_CASE("Minotaur frozen v202 reads as schema 201 and round trips with the new
     CHECK(restored->party.pouches[size_t(ItemPouch::Loot)] == save.party.pouches[size_t(ItemPouch::Loot)]);
 }
 
-TEST_CASE("Minotaur frozen v203 and v207 keep the Roguelike loot pouch and route in schema 208")
+TEST_CASE("Minotaur frozen v203, v207 and v209 keep the Roguelike loot pouch and route")
 {
     std::filesystem::path fixture = std::filesystem::path(OPENYAMM_SOURCE_DIR) / "tests/fixtures";
     uint32_t previousSchema = 0;
@@ -1154,6 +1154,11 @@ TEST_CASE("Minotaur frozen v203 and v207 keep the Roguelike loot pouch and route
     {
         fixture /= "minotaur-3.10-v207-roguelike.oysav";
         previousSchema = 206;
+    }
+    SUBCASE("v209")
+    {
+        fixture /= "minotaur-3.11-v209-roguelike.oysav";
+        previousSchema = 208;
     }
     std::string error;
     const auto old = loadGameDataFromPath(fixture, error);
@@ -1168,12 +1173,12 @@ TEST_CASE("Minotaur frozen v203 and v207 keep the Roguelike loot pouch and route
     const auto &loot = old->party.pouches[size_t(ItemPouch::Loot)];
     REQUIRE(std::any_of(loot.begin(), loot.end(),
         [](const InventoryItem &item) { return item.objectDescriptionId == 5; }));
-    const auto path = std::filesystem::temp_directory_path() / "minotaur-run-to-v209.oysav";
+    const auto path = std::filesystem::temp_directory_path() / "minotaur-run-to-v231.oysav";
     REQUIRE_MESSAGE(saveGameDataToPath(path, *old, error), error);
     const auto restored = loadGameDataFromPath(path, error);
     std::filesystem::remove(path);
     REQUIRE_MESSAGE(restored, error);
-    CHECK_EQ(restored->sourceSaveVersion, 208u);
+    CHECK_EQ(restored->sourceSaveVersion, 230u);
     CHECK(restored->ruleset == old->ruleset);
     CHECK(restored->namedGlobalVars == old->namedGlobalVars);
     CHECK_EQ(restored->party.gold, old->party.gold);

@@ -55,6 +55,14 @@ namespace
 {
 using Rows = std::vector<std::vector<std::string>>;
 
+// Synthetic official fixtures contain no map actors or mod combatLevel fields.
+void stampOfficialSaveVersion(std::vector<uint8_t> &bytes, uint32_t version)
+{
+    constexpr char magic[8] = {'O', 'Y', 'S', 'A', 'V', 'E', '1', '\0'};
+    std::memcpy(bytes.data(), magic, sizeof(magic));
+    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+}
+
 // GameDataLoader::setActiveRuleset sets the skill display names process-wide; put Standard's back after a MAW load so
 // the tests that run later (the teachers' topics) do not read MAW's names ("Ascension" for Learning).
 struct StandardSkillNamesRestorer
@@ -511,7 +519,7 @@ TEST_CASE("Standard friendly fire defaults on and older saves keep each ruleset'
         // Version 229 has the same layout. Its friendly fire flag only applied to MAW.
         std::vector<uint8_t> bytes = SaveIndoorResetCarryCuts::serialize(save);
         const uint32_t version = 229;
-        std::memcpy(bytes.data() + 8, &version, sizeof(version));
+        stampOfficialSaveVersion(bytes, version);
         const auto legacy = SaveSections::decodeGame(bytes, error);
         REQUIRE_MESSAGE(legacy.has_value(), error);
         CHECK(legacy->ruleset.options.preferences.friendlyFire == save.ruleset.isStandard());
@@ -533,8 +541,15 @@ TEST_CASE("A version 227 save keeps Doomfall and starts in the Original scenario
         bytes.erase(bytes.begin() + std::ptrdiff_t(*it));
     }
     SaveIndoorResetCarryCuts::eraseRulesetTail(save, bytes, 1);
-    const uint32_t version = 227;
-    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+    SUBCASE("official v227")
+    {
+        stampOfficialSaveVersion(bytes, 227);
+    }
+    SUBCASE("Minotaur v228")
+    {
+        constexpr uint32_t Version = 228;
+        std::memcpy(bytes.data() + 8, &Version, sizeof(Version));
+    }
     std::string error;
     const auto restored = SaveSections::decodeGame(bytes, error);
     REQUIRE_MESSAGE(restored.has_value(), error);
@@ -715,14 +730,6 @@ TEST_CASE("saves with out-of-range ruleset options are refused")
 
 namespace
 {
-// Synthetic official fixtures contain no map actors or mod combatLevel fields.
-void stampOfficialSaveVersion(std::vector<uint8_t> &bytes, uint32_t version)
-{
-    constexpr char magic[8] = {'O', 'Y', 'S', 'A', 'V', 'E', '1', '\0'};
-    std::memcpy(bytes.data(), magic, sizeof(magic));
-    std::memcpy(bytes.data() + 8, &version, sizeof(version));
-}
-
 void eraseBytes(std::vector<uint8_t> &bytes, size_t offset, size_t count)
 {
     bytes.erase(
@@ -1406,7 +1413,7 @@ TEST_CASE("the save list reads a save's summary alone, and older saves' summary 
     // A summary that claims more than the file holds is refused rather than read past the end.
     bytes = readBytes(path);
     const uint32_t currentVersion = 140;
-    std::memcpy(bytes.data() + 8, &currentVersion, sizeof(currentVersion));
+    stampOfficialSaveVersion(bytes, currentVersion);
     const uint32_t oversizedSummary = uint32_t(bytes.size());
     bytes.insert(bytes.begin() + 12, reinterpret_cast<const uint8_t *>(&oversizedSummary),
         reinterpret_cast<const uint8_t *>(&oversizedSummary) + sizeof(oversizedSummary));
@@ -1848,7 +1855,7 @@ TEST_CASE("version 225 saves start without Guardian Angel or a Create Food limit
     SaveIndoorResetCarryCuts::eraseRestoredSpells(save, bytes);
     SaveIndoorResetCarryCuts::eraseRulesetTail(save, bytes, 1);
     const uint32_t version = 225;
-    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+    stampOfficialSaveVersion(bytes, version);
     std::string error;
     const auto restored = SaveSections::decodeGame(bytes, error);
     REQUIRE_MESSAGE(restored.has_value(), error);
@@ -1879,7 +1886,7 @@ TEST_CASE("MAW saves before version 224 keep recruiting and start without a rift
     eraseBytes(bytes, findValue(bytes, Ready) + sizeof(float) + sizeof(bool), sizeof(bool));
     SaveIndoorResetCarryCuts::eraseDoomfall(save, bytes);
     const uint32_t version = 223;
-    std::memcpy(bytes.data() + 8, &version, sizeof(version));
+    stampOfficialSaveVersion(bytes, version);
     writeBytes(path, bytes);
     const auto restored = OpenYAMM::Game::loadGameDataFromPath(path, error);
     std::filesystem::remove(path);
@@ -2648,7 +2655,7 @@ TEST_CASE("saves before the solo run load as party games")
     }
 }
 
-TEST_CASE("Official v208 Lizardfolk portraits migrate outside Minotaur's reserved portrait range")
+TEST_CASE("Official v230 Lizardfolk portraits migrate outside Minotaur's reserved portrait range")
 {
     using namespace OpenYAMM::Game;
     GameSaveData save = minimalSave();
@@ -2669,7 +2676,7 @@ TEST_CASE("Official v208 Lizardfolk portraits migrate outside Minotaur's reserve
 
     std::string error;
     std::vector<uint8_t> bytes = SaveSections::encodeGame(save);
-    stampOfficialSaveVersion(bytes, 208);
+    stampOfficialSaveVersion(bytes, 230);
     const auto restored = SaveSections::decodeGame(bytes, error);
     REQUIRE_MESSAGE(restored, error);
     REQUIRE_EQ(restored->party.members.size(), 4u);
@@ -2712,7 +2719,7 @@ TEST_CASE("Minotaur frozen MAW mod180 reads the retired alchemist as schema179 a
     CHECK(summary->ruleset == original->ruleset);
     const std::optional<GameSaveData> restored = roundTrip(*original, error);
     REQUIRE_MESSAGE(restored, error);
-    CHECK(restored->sourceSaveVersion == 208);
+    CHECK(restored->sourceSaveVersion == 230);
     CHECK(restored->ruleset == original->ruleset);
     REQUIRE(restored->mawState);
     CHECK(*restored->mawState == *original->mawState);

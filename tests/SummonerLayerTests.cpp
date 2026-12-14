@@ -447,6 +447,7 @@ TEST_CASE("a save of versions 215 to 217 drops its layer list; older and newer s
     std::memcpy(&summarySize, bytes.data() + SummarySizeOffset, sizeof(summarySize));
     summarySize += uint32_t(list.size());
     std::memcpy(bytes.data() + SummarySizeOffset, &summarySize, sizeof(summarySize));
+    std::copy_n("OYSAVE1", 8, bytes.begin());
     const uint32_t layersVersion = 217;
     std::memcpy(bytes.data() + 8, &layersVersion, sizeof(layersVersion));
     writeBytes(path, bytes);
@@ -462,8 +463,17 @@ TEST_CASE("a save of versions 215 to 217 drops its layer list; older and newer s
     // Version 214, before the layers: the save without versions 216's and 217's bytes.
     bytes = current;
     SaveIndoorResetCarryCuts::eraseSummonerPets(save, bytes);
-    const uint32_t previousVersion = 214;
-    std::memcpy(bytes.data() + 8, &previousVersion, sizeof(previousVersion));
+    SUBCASE("official v214")
+    {
+        std::copy_n("OYSAVE1", 8, bytes.begin());
+        constexpr uint32_t Version = 214;
+        std::memcpy(bytes.data() + 8, &Version, sizeof(Version));
+    }
+    SUBCASE("Minotaur v215")
+    {
+        constexpr uint32_t Version = 215;
+        std::memcpy(bytes.data() + 8, &Version, sizeof(Version));
+    }
     writeBytes(path, bytes);
     restored = loadGameDataFromPath(path, error);
     std::filesystem::remove(path);

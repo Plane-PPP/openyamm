@@ -1,0 +1,12 @@
+Minotaur 3.11 production format (OYMINO1/v209, upstream schema 208).
+Recorded before merging OpenYAMM v3.19 from the unmodified Linux binary
+of the accepted 3.11 port at integration/minotaur-v3.11-20261208
+(80f9e3c233e08830f4b618825e1fe31e69fcaf3a). The last base commits update
+documentation, pipeline inputs and packaging without C++ changes.
+Binary: /home/plane/projects/openyamm-port/build/game/openyamm
+Binary SHA256: a7442b0bb9fad1a2261351588a8163cf6aef4640a6ba6215666202652fdf063e
+Fixture SHA256: 7df2b869bb5d0c95f4d4722f207f5ab9737f9fc2a52228e5d10b4466ce1137e0
+
+tests/scenarios/rulesets/roguelike_v207_save.yml reloads a previous frozen run,
+checks shared loot, inventory, route and talents, and writes the fixture.
+safe-heavy-run 20261214T010218Z-ceb334bb7e passed all 16 steps.
