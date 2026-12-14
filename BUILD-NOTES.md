@@ -1,3 +1,13 @@
+# OpenYAMM 3.20 local integration (2026-12-14)
+
+The Windows workflow will build v3.19 and v3.20 together over the confirmed 3.11 #61 update baseline,
+`minotaur-3.11-5e6d306ea3c9-61-1` (source `5e6d306ea3c9dca420ba72beae8188bc9f0aa346`).
+It targets upstream `027e4fee6176a3f58e596b5297f38b9097e20568` and adds the `upstream320` group and release
+scenarios. The scenario job retains the v209 fixture. The Windows build will record the packaged commit and
+the delta from #61 in `BUILD-REVISION.txt`. The current confirmed Windows install remains #61.
+Linux built all three targets and passed the 24 groups and 117 scenario runs, including Medusa school-link.
+[Integration record](docs/research/openyamm-3.20-integration.md)
+
 # OpenYAMM 3.19 local integration (2026-12-14)
 
 The port integrates OpenYAMM `21b6089382eca628b6e27180fb06f25ca37a0161`.

@@ -2,12 +2,19 @@
 
 # Minotaur Rebalance — Roadmap
 
+## OpenYAMM 3.20 integration (2026-12-14)
+
+The target is `v3.20`, `027e4fee6176a3f58e596b5297f38b9097e20568`. It includes MAW, turn-based combat and
+MM7 event changes. The port retains the `OYMINO1/v231` writer (schema 230), the 94-map pool, Medusa and directional
+lighting. The workflow prepares a single update for v3.19 and v3.20 over 3.11 #61. Windows 11 acceptance is pending.
+[3.20 integration record](research/openyamm-3.20-integration.md)
+
 ## OpenYAMM 3.19 integration (2026-12-14)
 
 Target `v3.19`, `21b6089382eca628b6e27180fb06f25ca37a0161`. The `OYMINO1/v231` writer uses schema 230
 and reads production v209 from 3.11 as schema 208. This port includes Arcane Magic, class abilities and summons,
 Doomfall, and Rise of Baa. Lethal Strike uses skill ID 53. The Windows workflow builds on baseline #61.
-Independent review and Windows verification are pending.
+The v3.20 integration record covers the independent v3.19 review. Windows verification is pending.
 [3.19 integration record](research/openyamm-3.19-integration.md)
 
 ## OpenYAMM 3.11 integration (2026-12-08)

@@ -1,3 +1,11 @@
+# OpenYAMM 3.20 integration (2026-12-14)
+
+Integrated v3.20 over the v3.19 port. This adds MAW balance and spell updates, turn-based bow release and targeting
+fixes, and MM7 transport and promotion fixes. The Roguelike pool retains its 94 maps. Minotaur writes
+`OYMINO1/v231` and uses co-op protocol 33. A reagent merge now previews the receiving stack's location. Lethal Strike
+has a regression test for displayed Luck while drunk.
+[Integration record](docs/research/openyamm-3.20-integration.md)
+
 # OpenYAMM 3.19 integration (2026-12-14)
 
 Integrated v3.19 with Arcane Magic, class abilities and summons, Doomfall, Rise of Baa, restored MM6 spells
