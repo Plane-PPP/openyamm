@@ -8,6 +8,17 @@ the delta from #61 in `BUILD-REVISION.txt`. The current confirmed Windows instal
 Linux built all three targets and passed the 24 groups and 117 scenario runs, including Medusa school-link.
 [Integration record](docs/research/openyamm-3.20-integration.md)
 
+Windows run #62 (`49251981509`, source `ffb2aaff4dcc`) built `minotaur-3.20-ffb2aaff4dcc-62-1` over #61, and
+every job passed: preflight, desktop content, program and tests, packages and scenarios, and the PowerShell 5.1
+updater tests. The ZIP has 5 916 300 777 bytes, SHA-256
+`62da55b0f4c94c5fce1f65f0910dae1e37a52c091148e650dd4554fed44e2047`, with 142 changed packs. On 2026-12-14 the
+author installed #62 on Windows 11. Choosing the Medusa ruleset on the continent screen closed the game with
+`Missing menu element: ContinentSelectionEnrothButton`. The start cards had used the per-continent elements that
+OpenYAMM 3.2 replaced with a card template. Headless new games skip that screen, so 3.2 to 3.20 shipped the fault.
+The cards now use the template, and a test lays them out. The author chose a small update over the installed #62:
+its run baseline, unchanged, is in `packaging/minotaur/bases/` and is the `latest-baseline`. #61 stays the
+confirmed base until a build with the fix passes the author's check.
+
 # OpenYAMM 3.19 local integration (2026-12-14)
 
 The port integrates OpenYAMM `21b6089382eca628b6e27180fb06f25ca37a0161`.
