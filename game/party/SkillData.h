@@ -54,6 +54,8 @@ constexpr uint32_t SummoningSkillId = 50;
 // (devdocs/plans/ADVANCED_CLASSES_IMPLEMENTATION.md). Only that layer's class tables give them a cap.
 constexpr uint32_t FurySkillId = 51;
 constexpr uint32_t RunesSkillId = 52;
+// Minotaur racial skill, appended after the official skill IDs.
+constexpr uint32_t LethalStrikeSkillId = 53;
 
 struct CharacterSkill
 {
