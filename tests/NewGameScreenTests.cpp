@@ -233,6 +233,12 @@ struct NewGameScreenTestAccess
         CHECK(screen.m_partyStates[0].selectedOptionalSkills.size() == 2);
         CHECK(screen.m_state.selectedOptionalSkills.empty());
     }
+
+    static size_t placeStartCards(NewGameScreen &screen, size_t count)
+    {
+        screen.loadDesign("gameplay/continent_selection");
+        return screen.placeStartCards(count).size();
+    }
 };
 }
 
@@ -371,4 +377,35 @@ TEST_CASE("the new-game screen offers a mounted world's own continent card")
     NewGameScreen screen(assets, nullptr, data, false, false, false, {}, {}, {});
     CHECK(NewGameScreenTestAccess::continentOffered(screen, "xeen"));
     CHECK_GT(NewGameScreenTestAccess::candidateCountFor(screen, "xeen"), 0u);
+}
+
+TEST_CASE("a ruleset's own start cards lay out on the continent card template")
+{
+    // Project Medusa's School of Magic card closed the game (3.2 to 3.20): the start cards still asked for the
+    // per-continent elements OpenYAMM 3.2 replaced with a card template ("Missing menu element:
+    // ContinentSelectionEnrothButton"). Headless new games never draw this screen, so the scenarios did not see it.
+    using namespace OpenYAMM::Game;
+    const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
+
+    if (!std::filesystem::exists(sourceRoot / "assets_dev/worlds/mm7"))
+    {
+        MESSAGE("no MM7 world in assets_dev");
+        return;
+    }
+
+    OpenYAMM::Engine::AssetFileSystem assets;
+    REQUIRE(assets.initialize(sourceRoot, sourceRoot / "assets_dev", OpenYAMM::Engine::AssetScaleTier::X1, "mm7"));
+    GameDataLoader loader;
+    REQUIRE(loader.loadForHeadlessGameplay(assets));
+    GameDataRepository data;
+    data.bind(loader);
+    NewGameScreen screen(assets, nullptr, data, false, false, false, {}, {}, {});
+
+    for (const size_t count : {size_t(1), size_t(2), size_t(4)})
+    {
+        CAPTURE(count);
+        size_t placed = 0;
+        CHECK_NOTHROW(placed = NewGameScreenTestAccess::placeStartCards(screen, count));
+        CHECK_EQ(placed, count);
+    }
 }

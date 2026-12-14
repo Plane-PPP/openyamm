@@ -2930,59 +2930,66 @@ void NewGameScreen::drawContinentSelection(float deltaSeconds)
     drawConfirmation();
 }
 
+std::vector<NewGameScreen::StartCardPlacement> NewGameScreen::placeStartCards(size_t count) const
+{
+    // The same row as the continent cards in drawContinentSelection: the band, the card template and its gap.
+    const Rect band = designRect("ContinentSelectionCards");
+    const Rect card = designRect("ContinentSelectionCardButton");
+    const float gap = designRect("ContinentSelectionCardGap").width;
+    const float cards = float(count);
+    const float rowWidth = cards * card.width + std::max(0.0f, cards - 1) * gap;
+    const float scale = rowWidth > 0 ? std::min(1.0f, band.width / rowWidth) : 1.0f;
+    const float rowX = band.x + (band.width - rowWidth * scale) / 2;
+    const float rowY = band.y + (band.height - card.height * scale) / 2;
+    std::vector<StartCardPlacement> placements;
+    placements.reserve(count);
+    for (size_t index = 0; index < count; ++index)
+    {
+        const float cardX = rowX + float(index) * (card.width + gap) * scale;
+        // A template element's rect moved onto this card and scaled with it.
+        const auto placed = [&](const std::string &id)
+        {
+            const Rect rect = designRect(id);
+            return Rect{cardX + (rect.x - card.x) * scale, rowY + (rect.y - card.y) * scale, rect.width * scale,
+                        rect.height * scale};
+        };
+        placements.push_back({placed("ContinentSelectionCardButton"), placed("ContinentSelectionCardIllustration"),
+                              placed("ContinentSelectionCardName"), placed("ContinentSelectionCardGame"),
+                              placed("ContinentSelectionCardStart"), scale});
+    }
+    return placements;
+}
+
 std::string NewGameScreen::drawStartCards(const std::vector<RulesetStartCard> &cards)
 {
-    // Custom cards share the continent cards' look and are centred across the four-card row.
-    const std::string slot = "ContinentSelectionAntagarich";
-    const Rect left = designRect("ContinentSelectionEnrothButton");
-    const Rect right = designRect("ContinentSelectionChedianButton");
-    const Rect middle = designRect(slot + "Button");
-    const float gap = middle.x - (left.x + left.width);
-    const float count = float(cards.size());
-    const float rowWidth = count * middle.width + (count - 1) * gap;
-    const float rowLeft = (left.x + right.x + right.width - rowWidth) / 2;
+    // Custom cards share the continent cards' look: the card template's skin, picture and three lines.
+    const std::vector<StartCardPlacement> placements = placeStartCards(cards.size());
     std::string chosen;
     for (size_t index = 0; index < cards.size(); ++index)
     {
         const RulesetStartCard &card = cards[index];
+        const StartCardPlacement &place = placements[index];
         const bool available = continentOffered(card.continentKey);
-        const float shift = rowLeft + float(index) * (middle.width + gap) - middle.x;
-        const auto shifted = [this, shift](const std::string &id)
-        {
-            Rect rect = designRect(id);
-            rect.x += shift;
-            return rect;
-        };
-        // Every line spans the title's width: a ruleset's own lines are longer than a continent's.
-        const Rect titleRect = shifted(slot + "Name");
-        const auto text = [this, &shifted, &titleRect, available](const std::string &id, const std::string &value)
-        {
-            const UiLayoutManager::LayoutElement *pElement = m_designLayouts.findElement(id);
-            if (value.empty() || pElement == nullptr || pElement->fontName.empty())
-            {
-                return;
-            }
-            Rect rect = shifted(id);
-            rect.x = titleRect.x;
-            rect.width = titleRect.width;
-            textInRect(rect, value, pElement->fontName, fontHeight(pElement->fontName) * pElement->textScale,
-                       available ? pElement->textColorAbgr : RulesDisabledText,
-                       pElement->textAlignX == UiLayoutManager::TextAlignX::Center);
-        };
         const std::string id = "start_card_" + card.continentKey;
-        const Rect cardRect = shifted(slot + "Button");
-        if (button(id, cardRect, "", "world_card", available, available && pointerInside(cardRect)))
+        if (button(id, place.button, "", "world_card", available, available && pointerInside(place.button)))
         {
             chosen = card.continentKey;
         }
         if (!card.illustration.empty() && textureSize(card.illustration))
         {
-            drawTextureColor(card.illustration, shifted(slot + "Illustration"),
-                available ? 0xffffffffu : 0x70a0a0a0u);
+            drawTextureColor(card.illustration, place.illustration, available ? 0xffffffffu : 0x70a0a0a0u);
         }
-        text(slot + "Game", card.subtitle);
-        text(slot + "Name", card.title);
-        text(slot + "Start", card.startText);
+        const uint32_t textColor = available ? 0 : RulesDisabledText;
+        const auto line = [&](const char *pElementId, const Rect &rect, const std::string &value)
+        {
+            if (!value.empty())
+            {
+                labelIn(pElementId, rect, value, textColor, place.scale);
+            }
+        };
+        line("ContinentSelectionCardName", place.name, card.title);
+        line("ContinentSelectionCardGame", place.game, card.subtitle);
+        line("ContinentSelectionCardStart", place.start, card.startText);
     }
     return chosen;
 }

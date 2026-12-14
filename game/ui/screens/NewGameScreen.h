@@ -202,6 +202,19 @@ public:
     std::array<RaceStatLine, CreationStatCount> raceStatLinesForState(const CreationState &state) const;
     CreationPartyMember creationPartyMember(const CreationState &state) const;
     std::vector<CreationPartyMember> creationPartyMembers() const;
+    // Where `count` start cards go: copies of continent_selection.yml's card template, spread over the card band like
+    // the continent cards and shrunk alike when they do not fit. OpenYAMM 3.2 replaced the per-continent elements
+    // (ContinentSelectionEnrothButton and its kin) with this template.
+    struct StartCardPlacement
+    {
+        Rect button;
+        Rect illustration;
+        Rect name;
+        Rect game;
+        Rect start;
+        float scale = 1.0f;
+    };
+    std::vector<StartCardPlacement> placeStartCards(size_t count) const;
     // The chosen ruleset's own start cards (ruleset.yml newGame.starts) in place of the continents; returns the
     // chosen card's continent key, or empty.
     std::string drawStartCards(const std::vector<RulesetStartCard> &cards);
