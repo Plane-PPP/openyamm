@@ -1,6 +1,7 @@
 #include "tests/RegressionMapLoader.h"
 
 #include "engine/AssetScaleTier.h"
+#include "tests/RegressionGameData.h"
 
 #include <doctest/doctest.h>
 
@@ -22,6 +23,13 @@ struct RegressionMapLoaderState
 
 bool loadRegressionMapLoader(RegressionMapLoader &loader, std::string &failure)
 {
+    // The table fixture briefly mounts its own PhysFS. Load it before the shared map fixture keeps PhysFS open.
+    if (!regressionGameDataLoaded())
+    {
+        failure = regressionGameDataFailure();
+        return false;
+    }
+
     const std::filesystem::path sourceRoot = OPENYAMM_SOURCE_DIR;
     const std::filesystem::path assetsRoot = sourceRoot / "assets_dev";
 
