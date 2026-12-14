@@ -31,7 +31,9 @@ jobs:
   studio:
     name: Native and WebAssembly
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Minotaur fork: the checkout takes 11-19 minutes here (upstream finishes in 25-28 of its 30), so a fork run
+    # timed out in the WebAssembly build on 2026-12-14. Keep 45 when an upstream merge touches this line.
+    timeout-minutes: 45
     steps:
       - name: Check out sources
         uses: actions/checkout@v4
