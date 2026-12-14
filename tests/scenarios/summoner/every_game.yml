@@ -34,6 +34,13 @@ steps:
   - new_game_flow:
       start_map: oute3.odm
       ruleset: {id: maw, difficulty: hell, progression: horizontal}
+      # A lone MAW member has the One Hero recruitment lock. The default party fills every slot.
+      party:
+        members:
+          - {name: Ilsa, class: Sorcerer, level: 5, skills: [], equipment: {}}
+          - {name: Ben, class: Knight, level: 1, skills: [], equipment: {}}
   - assert:
       ruleset: {id: maw, difficulty: hell, progression: horizontal}
   - console: {line: "player add Summoner Zed", expect_contains: "as Summoner"}
+  - assert:
+      member_state: {member_index: 2, class: Summoner, skill: Summoning, knows_spells: [144]}
