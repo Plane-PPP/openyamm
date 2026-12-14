@@ -242,6 +242,11 @@ GameSession::GameSession()
 
 GameSession::~GameSession()
 {
+    if (rulesetGameRules() == &boundGameRules())
+    {
+        bindGameRules(nullptr);
+    }
+
     // The class multiplier table bound in bindDataRepository belongs to the repository, which may go before the
     // next session binds its own.
     if (m_pDataRepository != nullptr)

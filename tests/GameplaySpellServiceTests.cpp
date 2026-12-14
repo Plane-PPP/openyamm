@@ -599,6 +599,20 @@ TEST_CASE("a game session leaves no class table behind when it and its data go")
     CHECK_EQ(Game::GameMechanics::calculateBaseCharacterMaxHealth(member, nullptr), withoutTable);
 }
 
+TEST_CASE("a game session releases its bound rules when destroyed")
+{
+    using namespace OpenYAMM::Game;
+    {
+        GameSession session;
+        RulesetSelection rules;
+        rules.options.preferences.friendlyFire = false;
+        session.setRuleset(rules);
+        REQUIRE(&boundGameRules() == session.rulesetGameRules());
+        CHECK_FALSE(boundGameRules().combat.harmsFriendlyActors());
+    }
+    CHECK(&boundGameRules() == &standardGameRules());
+}
+
 namespace
 {
 OpenYAMM::Game::GameplayRuntimeActorState spellTargetActor(float x, bool hostile)
