@@ -940,6 +940,7 @@ PlacementPreview previewPlaceInBag(
     }
 
     // The real placement on a copy of the bag's items, on the bag's grid.
+    const InventoryItem *pTarget = itemInBagAt(party, memberIndex, bag, gridX, gridY);
     Character probe;
     probe.inventory = itemsInBag(party, memberIndex, bag);
     probe.rulesetState.currentBag = isPouchBag(bag) ? bag : 0;
@@ -947,8 +948,11 @@ PlacementPreview previewPlaceInBag(
 
     if (preview.fits && !probe.inventory.empty())
     {
-        preview.gridX = probe.inventory.back().gridX;
-        preview.gridY = probe.inventory.back().gridY;
+        // A stack merge updates the target in place instead of appending to the bag.
+        const InventoryItem &placed = pTarget != nullptr && ReagentStacks::compatible(*pTarget, item, pTable)
+            ? *pTarget : probe.inventory.back();
+        preview.gridX = placed.gridX;
+        preview.gridY = placed.gridY;
     }
     else
     {

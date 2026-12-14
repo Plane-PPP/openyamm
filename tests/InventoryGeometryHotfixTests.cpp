@@ -128,6 +128,29 @@ TEST_CASE("Inventory hotfix multi cell merge needs no new cells and a split keep
     CHECK(second.inventory.front().height == 2);
 }
 
+TEST_CASE("Inventory hotfix previews a merge at the existing stack's origin")
+{
+    Party party;
+    PartySeed seed;
+    seed.members.emplace_back();
+    party.seed(seed);
+    party.setItemTable(&table());
+    Character *pMember = party.member(0);
+    REQUIRE(pMember != nullptr);
+    REQUIRE(pMember->addInventoryItemAt(stack(220, 49), 13, 7, &table()));
+    REQUIRE(pMember->addInventoryItemAt(stack(1, 1), 0, 0, &table()));
+    const std::vector<InventoryItem> before = pMember->inventory;
+
+    const InventoryBags::PlacementPreview preview =
+        InventoryBags::previewPlaceInBag(party, 0, 0, stack(220, 3), 13, 8, &table());
+    REQUIRE(preview.fits);
+    CHECK(preview.gridX == 13);
+    CHECK(preview.gridY == 7);
+    REQUIRE(preview.replacedItem);
+    CHECK(preview.replacedItem->quantity == 2);
+    CHECK(pMember->inventory == before);
+}
+
 TEST_CASE("Inventory hotfix legacy collisions repack only affected bags and preserve overflow idempotently")
 {
     Character legacy;
