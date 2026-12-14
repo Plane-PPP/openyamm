@@ -1390,7 +1390,12 @@ const GameRules *GameSession::rulesetGameRules() const
         return &m_pRoguelikeRules->gameRules();
     }
 
-    return m_pMawRules ? &m_pMawRules->gameRules() : &m_pStandardRules->m_rules;
+    if (m_pMawRules)
+    {
+        return &m_pMawRules->gameRules();
+    }
+
+    return m_ruleset.isStandard() ? &m_pStandardRules->m_rules : nullptr;
 }
 
 RoguelikeRules *GameSession::roguelikeRules()
